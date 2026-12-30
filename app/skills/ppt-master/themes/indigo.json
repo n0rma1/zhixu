@@ -1,0 +1,13 @@
+{
+  "id": "indigo",
+  "name": "科技靛蓝 (Indigo)",
+  "bg": "#0f172a",
+  "bg2": "#1e1b4b",
+  "card": "#ffffff",
+  "soft": "#eef2ff",
+  "accent": "#4f46e5",
+  "accent2": "#06b6d4",
+  "ink": "#0f172a",
+  "muted": "#475569",
+  "fontFace": "Microsoft YaHei"
+}

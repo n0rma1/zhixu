@@ -1,0 +1,13 @@
+{
+  "id": "minimal",
+  "name": "极简咨询白 (Minimal)",
+  "bg": "#f8fafc",
+  "bg2": "#e2e8f0",
+  "card": "#ffffff",
+  "soft": "#f1f5f9",
+  "accent": "#1d4ed8",
+  "accent2": "#0d9488",
+  "ink": "#0f172a",
+  "muted": "#475569",
+  "fontFace": "Microsoft YaHei"
+}

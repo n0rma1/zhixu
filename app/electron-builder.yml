@@ -1,0 +1,40 @@
+appId: com.zhixu.desktop
+productName: 知序
+copyright: Copyright © 2026 Zhixu
+directories:
+  buildResources: resources
+  output: dist
+files:
+  - out/**/*
+  - package.json
+asarUnpack:
+  - "**/*.node"
+extraResources:
+  - from: skills/ppt-master
+    to: skills/ppt-master
+  - from: resources/templates
+    to: resources/templates
+mac:
+  icon: resources/icons/icon.icns
+  category: public.app-category.productivity
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+  artifactName: Zhixu-Desktop-${version}-${arch}.${ext}
+win:
+  icon: resources/icons/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: msi
+      arch:
+        - x64
+  artifactName: Zhixu-Desktop-Setup-${version}-${arch}.${ext}
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true

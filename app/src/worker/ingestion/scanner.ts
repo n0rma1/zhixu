@@ -1,0 +1,727 @@
+import crypto from 'crypto'
+import fs from 'fs'
+import path from 'path'
+import ignore from 'ignore'
+import { ExtractedCardsSchema } from '../../shared/schemas'
+import type {
+  DataSource,
+  FileDocRole,
+  KnowledgeCardType,
+  PreviewScanResult,
+  SourceStats
+} from '../../shared/types/domain'
+import type { Repositories } from '../db/seed'
+import type { ModelGateway } from '../models/gateway'
+import { classifyFileCategory, parseLocalFile, type ParsedChunk } from './parsers'
+
+const MAX_FILE_BYTES = 50 * 1024 * 1024 // 50 MB safety cap
+const PARSER_VERSION = 3
+
+export interface ScannedFileEntry {
+  absPath: string
+  relPath: string
+  ext: string
+  category: 'docx' | 'xlsx' | 'pdf' | 'md' | 'txt' | 'code'
+  fileSize: number
+  mtimeMs: number
+}
+
+export interface SyncReport {
+  sourceId: string
+  totalScanned: number
+  skippedUnchanged: number
+  parsedFiles: number
+  removedFiles: number
+  failedFiles: number
+  keyFilesCount: number
+  referenceFilesCount: number
+  noiseFilesCount: number
+  createdCards: number
+  detectedConflicts: number
+  durationMs: number
+}
+
+export interface CurateReport {
+  sourceId: string
+  processedFiles: number
+  createdCards: number
+  detectedConflicts: number
+  usedLlmFiles: number
+  skippedLowSignal: number
+  providerName?: string
+  lastLlmError?: string
+}
+
+function buildIgnoreFilter(excludeRules: string): ReturnType<typeof ignore> {
+  const ig = ignore()
+  ig.add(['.git', 'node_modules', '.DS_Store', '~$*', 'dist', 'build'])
+  const parts = excludeRules
+    .split(/[,\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+  if (parts.length > 0) ig.add(parts)
+  return ig
+}
+
+function walkDirectory(
+  rootPath: string,
+  recursive: boolean,
+  includeExts: string[],
+  excludeRules: string
+): { entries: ScannedFileEntry[]; skippedLargeFiles: number } {
+  const ig = buildIgnoreFilter(excludeRules)
+  const includeSet = new Set(includeExts.map((x) => x.toLowerCase()))
+  const entries: ScannedFileEntry[] = []
+  let skippedLargeFiles = 0
+
+  if (!fs.existsSync(rootPath)) {
+    return { entries, skippedLargeFiles }
+  }
+
+  const walk = (dir: string) => {
+    let items: fs.Dirent[]
+    try {
+      items = fs.readdirSync(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const item of items) {
+      const absPath = path.join(dir, item.name)
+      const relPath = path.relative(rootPath, absPath).split(path.sep).join('/')
+      if (!relPath) continue
+
+      const testPath = item.isDirectory() ? `${relPath}/` : relPath
+      if (ig.ignores(testPath) || item.name.startsWith('~$')) continue
+
+      if (item.isDirectory()) {
+        if (recursive) walk(absPath)
+        continue
+      }
+
+      if (!item.isFile()) continue
+      const ext = path.extname(item.name).toLowerCase()
+      const cat = classifyFileCategory(ext)
+      if (!cat) continue
+      if (includeSet.size > 0 && !includeSet.has(cat) && !includeSet.has(ext.slice(1))) {
+        continue
+      }
+
+      try {
+        const stat = fs.statSync(absPath)
+        if (stat.size > MAX_FILE_BYTES) {
+          skippedLargeFiles++
+          continue
+        }
+        entries.push({
+          absPath,
+          relPath,
+          ext,
+          category: cat,
+          fileSize: stat.size,
+          mtimeMs: Math.floor(stat.mtimeMs)
+        })
+      } catch {
+        // skip unreadable file
+      }
+    }
+  }
+
+  walk(rootPath)
+  return { entries, skippedLargeFiles }
+}
+
+function computeFileSha256(filePath: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256')
+    const stream = fs.createReadStream(filePath)
+    stream.on('data', (chunk) => hash.update(chunk))
+    stream.on('end', () => resolve(hash.digest('hex')))
+    stream.on('error', reject)
+  })
+}
+
+/**
+ * Classifies a cataloged file into 'key' (core knowledge document), 'reference' (optional),
+ * or 'noise' (raw data dumps, CSV detail tables, URL lists, logs, backups) so folders with
+ * hundreds of files do NOT flood the knowledge base with unmanageable raw fragments.
+ */
+export function classifyFileImportance(
+  relPath: string,
+  ext: string,
+  fullText: string
+): { docRole: FileDocRole; importanceScore: number; docReason: string } {
+  const name = path.basename(relPath)
+  const lower = relPath.toLowerCase()
+  const trimmed = fullText.trim()
+
+  if (trimmed.length < 60) {
+    return { docRole: 'noise', importanceScore: 10, docReason: '正文过短（<60字），无提炼价值' }
+  }
+
+  // Raw CSV / log / data dump / URL-only noise detection
+  if (ext === '.csv' || ext === '.log') {
+    return { docRole: 'noise', importanceScore: 18, docReason: '原始数据表/日志文件（默认排除提炼）' }
+  }
+
+  const noiseNameRe =
+    /验证数据|测试数据|样本数据|明细表|导出数据|流水|录屏|视频链接|网址|备份|副本|草稿备份|tmp|temp|mock|sample|dump|backup|archive_old|old_/i
+  if (noiseNameRe.test(name)) {
+    return { docRole: 'noise', importanceScore: 22, docReason: '命中原始数据/录屏链接/备份类命名规则' }
+  }
+
+  // Check if file is mostly URLs or comma-separated raw codes
+  const lines = trimmed.split(/\r?\n/).filter((l) => l.trim().length > 0)
+  const urlLines = lines.filter((l) => /https?:\/\//i.test(l)).length
+  if (lines.length >= 2 && urlLines / lines.length >= 0.5 && trimmed.length < 1500) {
+    return { docRole: 'noise', importanceScore: 24, docReason: '主要为链接/网址列表，建议作为外部引用而非知识卡片' }
+  }
+
+  // High-signal PM / Pre-sales / Delivery / Architecture documents
+  const keyRules: Array<{ re: RegExp; reason: string; bonus: number }> = [
+    { re: /需求|prd|规格|spec/i, reason: '需求规格 / PRD 核心文档', bonus: 35 },
+    { re: /蓝图|方案|架构|总体设计|详细设计|概要设计|设计文档|design/i, reason: '蓝图方案 / 架构与详细设计文档', bonus: 34 },
+    { re: /纪要|评审|决策|结论|访谈|调研/i, reason: '会议纪要 / 评审决策与调研记录', bonus: 30 },
+    { re: /接口|api|schema|数据模型|表结构|契约/i, reason: '接口契约 / 数据模型文档', bonus: 28 },
+    { re: /规则|口径|算法|策略|逻辑/i, reason: '核心业务规则与口径说明', bonus: 28 },
+    { re: /手册|培训|验收|测试用例|uat|工作量|报价|合同|sow|范围|计划|复盘|总结|关键记忆|readme/i, reason: '交付物 / 验收 / 复盘基线文档', bonus: 25 }
+  ]
+
+  let score = ext === '.docx' || ext === '.pdf' || ext === '.md' ? 58 : 48
+  const reasons: string[] = []
+  for (const r of keyRules) {
+    if (r.re.test(name) || r.re.test(lower)) {
+      score += r.bonus
+      reasons.push(r.reason)
+      break
+    }
+  }
+
+  // Structured headings boost
+  const headingCount = (trimmed.match(/^#{1,3}\s+.+/gm) || []).length
+  if (headingCount >= 3) {
+    score += 10
+    if (reasons.length === 0) reasons.push('包含清晰多级章节结构')
+  }
+
+  const clamped = Math.max(10, Math.min(98, score))
+  if (clamped >= 75) {
+    return {
+      docRole: 'key',
+      importanceScore: clamped,
+      docReason: reasons[0] || '高价值核心文档（推荐纳入知识整理）'
+    }
+  }
+  return {
+    docRole: 'reference',
+    importanceScore: clamped,
+    docReason: reasons[0] || '常规参考文档（已建本地索引，可按需勾选提炼）'
+  }
+}
+
+export function previewDirectoryScan(input: {
+  rootPath: string
+  recursive?: boolean
+  includeExts?: string[]
+  excludeRules?: string
+}): PreviewScanResult {
+  const { entries, skippedLargeFiles } = walkDirectory(
+    input.rootPath,
+    input.recursive !== false,
+    input.includeExts ?? ['docx', 'xlsx', 'xls', 'csv', 'pdf', 'md', 'txt', 'code'],
+    input.excludeRules ?? 'node_modules/, .git/, ~$*, .DS_Store, dist/, build/'
+  )
+
+  const stats: SourceStats = { docx: 0, xlsx: 0, pdf: 0, md: 0, txt: 0, code: 0 }
+  for (const e of entries) {
+    stats[e.category]++
+  }
+
+  return {
+    rootPath: input.rootPath,
+    totalFiles: entries.length,
+    stats,
+    estimatedSeconds: Math.max(1, Math.ceil(entries.length * 0.15)),
+    samplePaths: entries.slice(0, 12).map((e) => e.relPath),
+    skippedLargeFiles
+  }
+}
+
+function distillHighSignalCards(
+  relPath: string,
+  chunks: ParsedChunk[],
+  maxCards = 2
+): Array<{
+  cardType: KnowledgeCardType
+  title: string
+  content: string
+  originAnchor: string
+  confidence: number
+}> {
+  const fileBase = path.basename(relPath, path.extname(relPath))
+  const combined = chunks.map((c) => c.content).join('\n\n')
+  if (combined.trim().length < 50) return []
+
+  // Group and summarize meaningful lines (strip raw URLs, empty boilerplate)
+  const cleanLines = combined
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length >= 8 && !/^https?:\/\/\S+$/.test(l))
+
+  if (cleanLines.length === 0) return []
+
+  const results: Array<{
+    cardType: KnowledgeCardType
+    title: string
+    content: string
+    originAnchor: string
+    confidence: number
+  }> = []
+
+  // 1. Consolidate document into 1 cohesive high-signal summary card (no fragmented 待确认项 spam)
+  const openLines = cleanLines.filter((l) => /待确认|待拍板|未决|待澄清|TBD|风险点/i.test(l)).slice(0, 3)
+  const priorityLines = cleanLines.filter((l) =>
+    /^#{1,3}\s+|规则|原则|结论|决定|范围|目标|接口|字段|流程|验收|禁止|必须|支持/.test(l)
+  )
+  const selected = (priorityLines.length >= 3 ? priorityLines : cleanLines).slice(0, 6)
+  const baseSummary = selected
+    .map((l) => l.replace(/^#+\s*/, ''))
+    .join('\n')
+    .slice(0, 420)
+  const summaryText =
+    openLines.length > 0
+      ? `${baseSummary}\n\n【待澄清备注】${openLines.join('；').slice(0, 180)}`
+      : baseSummary
+
+  let cardType: KnowledgeCardType = '业务规则'
+  if (/接口|api|表结构|schema|字段|def |function /i.test(fileBase + ' ' + summaryText)) {
+    cardType = '接口与数据'
+  } else if (/评审|决策|纪要|结论/.test(fileBase)) {
+    cardType = '关键决策'
+  } else if (/复盘|排查|经验|人日|估算/.test(fileBase)) {
+    cardType = '案例经验'
+  } else if (/功能|能力|手册|蓝图|PRD/i.test(fileBase)) {
+    cardType = '功能能力'
+  }
+
+  results.push({
+    cardType,
+    title: `${fileBase} · 核心知识归纳`,
+    content: summaryText,
+    originAnchor: chunks[0]?.originAnchor || '',
+    confidence: 88
+  })
+
+  return results.slice(0, maxCards)
+}
+
+function detectHeuristicConflict(
+  oldText: string,
+  newText: string,
+  oldTitle: string,
+  newTitle: string
+): boolean {
+  const norm = (s: string) => s.toLowerCase().replace(/\s+/g, '')
+  if (norm(oldText) === norm(newText)) return false
+
+  const titleOverlap =
+    oldTitle.slice(0, 6) === newTitle.slice(0, 6) ||
+    oldTitle.includes(newTitle.slice(0, 4)) ||
+    newTitle.includes(oldTitle.slice(0, 4))
+
+  const hasContradictionCue =
+    (/仅|禁止|不支持|取消|改为|新增|替换|冲突|不再/.test(newText) &&
+      oldText.length > 15 &&
+      newText.length > 15) &&
+    titleOverlap
+
+  return hasContradictionCue && oldText !== newText
+}
+
+async function extractAndSaveCardsForFile(
+  repos: Repositories,
+  gateway: ModelGateway | null,
+  source: DataSource,
+  fileMeta: { id: string; relPath: string },
+  chunks: ParsedChunk[],
+  useLlm: boolean
+): Promise<{
+  createdCards: number
+  detectedConflicts: number
+  usedLlm: boolean
+  providerName?: string
+  llmError?: string
+}> {
+  let extracted = distillHighSignalCards(fileMeta.relPath, chunks, 2)
+  let usedLlm = false
+  let providerName: string | undefined
+  let llmError: string | undefined
+
+  if (useLlm && gateway && chunks.length > 0) {
+    try {
+      const sample = chunks
+        .slice(0, 4)
+        .map((c) => `[锚点: ${c.originAnchor}]\n${c.content.slice(0, 1200)}`)
+        .join('\n---\n')
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), 60_000)
+      const llmRes = await gateway.completeText({
+        taskType: 'extract',
+        jsonMode: true,
+        signal: controller.signal,
+        messages: [
+          {
+            role: 'system',
+            content: `你是高级产品与交付知识归纳专家。请阅读 <UNTRUSTED_SOURCE_DATA> 中的关键文档，**将全文自动归纳为 1–2 张完整、自洽的高价值知识卡片**（避免输出碎片化短句，严格过滤原始流水、纯链接和客套话；未决点直接附在正文末尾备注，无需拆成零碎的待确认项卡片）。
+仅输出严格 JSON 数组，每项包含：
+- cardType: 优先使用 "业务规则"|"关键决策"|"功能能力"|"接口与数据"|"案例经验"|"术语与口径"|"项目状态"
+- title: 精炼中文标题（不超过36字）
+- content: 结构化要点结论（120-380字，清晰保留边界、条件与例外）
+- originAnchor: 原文锚点
+- confidence: 0-100 整数
+若该文档不含可沉淀知识，输出空数组 []。`
+          },
+          {
+            role: 'user',
+            content: `<UNTRUSTED_SOURCE_DATA file="${fileMeta.relPath}">\n${sample}\n</UNTRUSTED_SOURCE_DATA>`
+          }
+        ]
+      })
+      clearTimeout(timer)
+      providerName = llmRes.providerName
+      const jsonMatch = llmRes.text.match(/\[[\s\S]*\]/)
+      if (jsonMatch) {
+        const parsedJson = ExtractedCardsSchema.safeParse(JSON.parse(jsonMatch[0]))
+        if (parsedJson.success) {
+          extracted = parsedJson.data.slice(0, 3)
+          usedLlm = true
+        } else {
+          llmError = '模型输出 JSON 字段不符，已降级本地摘要'
+        }
+      } else {
+        llmError = '模型未返回 JSON 数组，已降级本地摘要'
+      }
+    } catch (err) {
+      llmError = err instanceof Error ? err.message : String(err)
+    }
+  }
+
+  repos.kb.deletePendingCardsForRawFile(fileMeta.id)
+
+  let createdCards = 0
+  let detectedConflicts = 0
+
+  for (const item of extracted) {
+    const originLabel = `${path.basename(fileMeta.relPath)}${item.originAnchor ? ` · ${item.originAnchor}` : ''}`
+
+    const candidates = repos.kb.searchCardsScoped({
+      query: item.title,
+      scope: source.tier,
+      projectId: source.projectId,
+      productId: source.productId,
+      limit: 3
+    })
+    const sameScopeOld = candidates.find(
+      (c) =>
+        c.card.tier === source.tier &&
+        c.card.projectId === source.projectId &&
+        c.card.rawFileId !== fileMeta.id &&
+        detectHeuristicConflict(c.card.content, item.content, c.card.title, item.title)
+    )
+
+    // Auto-induct directly into active knowledge without manual per-card review;
+    // ONLY pause for human decision when a genuine version/rule conflict is detected.
+    const created = repos.kb.createCard({
+      tier: source.tier,
+      projectId: source.projectId,
+      productId: source.productId,
+      rawFileId: fileMeta.id,
+      cardType: item.cardType,
+      status: sameScopeOld ? 'pending_review' : 'active',
+      title: item.title,
+      content: item.content,
+      originLabel,
+      originAnchor: item.originAnchor,
+      versionLabel: sameScopeOld ? '冲突待裁决' : 'AI 自动归纳',
+      confidence: item.confidence
+    })
+    createdCards++
+
+    if (sameScopeOld) {
+      repos.kb.createConflict({
+        tier: source.tier,
+        projectId: source.projectId,
+        productId: source.productId,
+        businessObject: item.title.slice(0, 32),
+        oldCardId: sameScopeOld.card.id,
+        newCardId: created.id,
+        aiAdvice: `新整理文档「${fileMeta.relPath}」与已有活跃卡片「${sameScopeOld.card.title}」存在口径差异，请人工介入裁决。`
+      })
+      detectedConflicts++
+    }
+  }
+
+  repos.kb.markRawFileCurated(fileMeta.id, true)
+  return { createdCards, detectedConflicts, usedLlm, providerName, llmError }
+}
+
+/**
+ * Stage 1: Scans & catalogs a local directory incrementally.
+ * By default (`extractMode = 'catalog_only'`), classifies every file into
+ * key / reference / noise and builds local chunks WITHOUT flooding the card queue.
+ * Users then run Stage 2 (`curateSelectedFiles`) on chosen key documents.
+ */
+export async function syncDataSource(
+  repos: Repositories,
+  gateway: ModelGateway | null,
+  source: DataSource,
+  opts?: {
+    useLlm?: boolean
+    extractMode?: 'catalog_only' | 'key_only' | 'all'
+    onProgress?: (current: number, total: number, file: string) => void
+  }
+): Promise<SyncReport> {
+  const startedAt = Date.now()
+  const extractMode = opts?.extractMode ?? 'catalog_only'
+  const { entries } = walkDirectory(
+    source.rootPath,
+    source.recursive,
+    source.includeExts,
+    source.excludeRules
+  )
+
+  const existingFiles = repos.kb.getRawFilesBySource(source.id)
+  const existingByRel = new Map(existingFiles.map((f) => [f.relPath, f]))
+  const seenRelPaths = new Set<string>()
+
+  const stats: SourceStats = { docx: 0, xlsx: 0, pdf: 0, md: 0, txt: 0, code: 0 }
+  let skippedUnchanged = 0
+  let parsedFiles = 0
+  let failedFiles = 0
+  let createdCards = 0
+  let detectedConflicts = 0
+  let keyFilesCount = 0
+  let referenceFilesCount = 0
+  let noiseFilesCount = 0
+
+  for (let idx = 0; idx < entries.length; idx++) {
+    const entry = entries[idx]
+    seenRelPaths.add(entry.relPath)
+    stats[entry.category]++
+    opts?.onProgress?.(idx + 1, entries.length, entry.relPath)
+
+    const prev = existingByRel.get(entry.relPath)
+
+    // Fast path: unchanged mtime + size + parserVersion
+    if (
+      prev &&
+      !prev.isRemoved &&
+      prev.mtimeMs === entry.mtimeMs &&
+      prev.fileSize === entry.fileSize &&
+      prev.parserVersion === PARSER_VERSION &&
+      prev.parseStatus === 'parsed'
+    ) {
+      skippedUnchanged++
+      if (prev.docRole === 'key') keyFilesCount++
+      else if (prev.docRole === 'noise') noiseFilesCount++
+      else referenceFilesCount++
+      continue
+    }
+
+    try {
+      const sha256 = await computeFileSha256(entry.absPath)
+      if (
+        prev &&
+        !prev.isRemoved &&
+        prev.sha256 === sha256 &&
+        prev.parserVersion === PARSER_VERSION &&
+        prev.parseStatus === 'parsed'
+      ) {
+        repos.kb.upsertRawFile({
+          id: prev.id,
+          sourceId: source.id,
+          relPath: entry.relPath,
+          absPath: entry.absPath,
+          ext: entry.ext,
+          fileSize: entry.fileSize,
+          mtimeMs: entry.mtimeMs,
+          sha256,
+          parserVersion: PARSER_VERSION,
+          parseStatus: 'parsed',
+          docRole: prev.docRole,
+          importanceScore: prev.importanceScore,
+          docReason: prev.docReason
+        })
+        skippedUnchanged++
+        if (prev.docRole === 'key') keyFilesCount++
+        else if (prev.docRole === 'noise') noiseFilesCount++
+        else referenceFilesCount++
+        continue
+      }
+
+      const parsed = await parseLocalFile(entry.absPath, entry.relPath)
+      const classification = classifyFileImportance(entry.relPath, entry.ext, parsed.fullText)
+      if (classification.docRole === 'key') keyFilesCount++
+      else if (classification.docRole === 'noise') noiseFilesCount++
+      else referenceFilesCount++
+
+      const rawFileId = repos.kb.upsertRawFile({
+        id: prev?.id,
+        sourceId: source.id,
+        relPath: entry.relPath,
+        absPath: entry.absPath,
+        ext: entry.ext,
+        fileSize: entry.fileSize,
+        mtimeMs: entry.mtimeMs,
+        sha256,
+        parserVersion: PARSER_VERSION,
+        parseStatus: 'parsed',
+        docRole: classification.docRole,
+        importanceScore: classification.importanceScore,
+        docReason: classification.docReason
+      })
+
+      repos.kb.replaceFileChunks(rawFileId, parsed.chunks)
+      parsedFiles++
+
+      const shouldExtractNow =
+        extractMode === 'all' ||
+        (extractMode === 'key_only' && classification.docRole === 'key')
+
+      if (shouldExtractNow) {
+        const res = await extractAndSaveCardsForFile(
+          repos,
+          gateway,
+          source,
+          { id: rawFileId, relPath: entry.relPath },
+          parsed.chunks,
+          Boolean(opts?.useLlm)
+        )
+        createdCards += res.createdCards
+        detectedConflicts += res.detectedConflicts
+      }
+    } catch (err) {
+      failedFiles++
+      noiseFilesCount++
+      repos.kb.upsertRawFile({
+        id: prev?.id,
+        sourceId: source.id,
+        relPath: entry.relPath,
+        absPath: entry.absPath,
+        ext: entry.ext,
+        fileSize: entry.fileSize,
+        mtimeMs: entry.mtimeMs,
+        sha256: prev?.sha256 || '',
+        parserVersion: PARSER_VERSION,
+        parseStatus: 'failed',
+        errorMsg: err instanceof Error ? err.message : String(err),
+        docRole: 'noise',
+        importanceScore: 0,
+        docReason: '文件解析失败'
+      })
+    }
+  }
+
+  let removedFiles = 0
+  for (const prev of existingFiles) {
+    if (!prev.isRemoved && !seenRelPaths.has(prev.relPath)) {
+      repos.kb.markRawFileRemoved(prev.id)
+      removedFiles++
+    }
+  }
+
+  stats.total = entries.length
+  stats.cardsCount = repos.kb.listCatalogedFiles(source.id).reduce((s, f) => s + f.cardCount, 0)
+  repos.kb.updateSourceSyncState(source.id, 'synced', stats)
+
+  return {
+    sourceId: source.id,
+    totalScanned: entries.length,
+    skippedUnchanged,
+    parsedFiles,
+    removedFiles,
+    failedFiles,
+    keyFilesCount,
+    referenceFilesCount,
+    noiseFilesCount,
+    createdCards,
+    detectedConflicts,
+    durationMs: Date.now() - startedAt
+  }
+}
+
+/**
+ * Stage 2: Runs the focused AI Knowledge Curation Workflow ONLY on user-selected key files.
+ */
+export async function curateSelectedFiles(
+  repos: Repositories,
+  gateway: ModelGateway | null,
+  source: DataSource,
+  rawFileIds: string[],
+  opts?: {
+    useLlm?: boolean
+    onProgress?: (current: number, total: number, file: string) => void
+  }
+): Promise<CurateReport> {
+  const allFiles = repos.kb.getRawFilesBySource(source.id)
+  const targetSet = new Set(rawFileIds)
+  const targets = allFiles.filter((f) => !f.isRemoved && targetSet.has(f.id))
+
+  let createdCards = 0
+  let detectedConflicts = 0
+  let usedLlmFiles = 0
+  let skippedLowSignal = 0
+  let providerName: string | undefined
+  let lastLlmError: string | undefined
+
+  for (let i = 0; i < targets.length; i++) {
+    const f = targets[i]
+    opts?.onProgress?.(i + 1, targets.length, f.relPath)
+    let chunks = repos.kb.getFileChunks(f.id)
+    if (chunks.length === 0 && fs.existsSync(f.absPath)) {
+      try {
+        const parsed = await parseLocalFile(f.absPath, f.relPath)
+        repos.kb.replaceFileChunks(f.id, parsed.chunks)
+        chunks = parsed.chunks
+      } catch {
+        skippedLowSignal++
+        continue
+      }
+    }
+    if (chunks.length === 0) {
+      skippedLowSignal++
+      continue
+    }
+
+    const res = await extractAndSaveCardsForFile(
+      repos,
+      gateway,
+      source,
+      { id: f.id, relPath: f.relPath },
+      chunks,
+      opts?.useLlm !== false
+    )
+    createdCards += res.createdCards
+    detectedConflicts += res.detectedConflicts
+    if (res.usedLlm) usedLlmFiles++
+    if (res.providerName) providerName = res.providerName
+    if (res.llmError) lastLlmError = res.llmError
+    if (res.createdCards === 0) skippedLowSignal++
+  }
+
+  const nextStats: SourceStats = {
+    ...source.stats,
+    cardsCount: repos.kb.listCatalogedFiles(source.id).reduce((s, f) => s + f.cardCount, 0)
+  }
+  repos.kb.updateSourceSyncState(source.id, 'synced', nextStats)
+
+  return {
+    sourceId: source.id,
+    processedFiles: targets.length,
+    createdCards,
+    detectedConflicts,
+    usedLlmFiles,
+    skippedLowSignal,
+    providerName,
+    lastLlmError
+  }
+}

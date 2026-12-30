@@ -1,0 +1,1017 @@
+import type Database from 'better-sqlite3'
+import type {
+  CatalogedFile,
+  ConflictRecord,
+  ConflictStatus,
+  DataSource,
+  FileDocRole,
+  KnowledgeCard,
+  KnowledgeCardStatus,
+  KnowledgeCardType,
+  KnowledgeTier,
+  PersonalProfile,
+  SourceStats,
+  WatchMode
+} from '../../../shared/types/domain'
+import { buildFtsMatchQuery, tokenizeCjkForFts } from '../fts'
+import { genId, nowIso, safeJsonParse } from '../utils'
+
+export function classifyDocumentCategory(relPath: string, docReason = ''): string {
+  const text = `${relPath} ${docReason}`.toLowerCase()
+  if (/蓝图|blueprint|总体方案|架构方案|汇报/.test(text)) return '蓝图方案'
+  if (/详细设计|技术设计|架构设计|概要设计|系统设计|design/.test(text)) return '详细设计'
+  if (/需求|prd|规格|srs|业务需求|调研问卷|差异分析/.test(text)) return '需求规格'
+  if (/接口|api|报文|字段映射|表结构|schema|数据字典/.test(text)) return '接口与数据'
+  if (/计划|排期|里程碑|甘特|wbs|投入明细|进度/.test(text)) return '项目计划'
+  if (/纪要|访谈|会议|沟通|评审|决策/.test(text)) return '会议纪要'
+  if (/测试|验收|uat|用例|缺陷|验证方案/.test(text)) return '测试与验收'
+  if (/报价|评估|人日|工作量|预算|合同/.test(text)) return '工作量评估'
+  if (/手册|培训|操作指南|运维|上线|切流/.test(text)) return '手册与培训'
+  return '核心文档'
+}
+
+export interface ScopedSearchOptions {
+  query: string
+  scope: 'project' | 'product' | 'personal' | 'all'
+  projectId?: string | null
+  productId?: string | null
+  cardType?: KnowledgeCardType | null
+  limit?: number
+}
+
+export class KnowledgeRepository {
+  constructor(private db: Database.Database) {}
+
+  // ==================== Data Sources ====================
+
+  listSources(): DataSource[] {
+    const rows = this.db
+      .prepare('SELECT * FROM data_sources ORDER BY created_at DESC')
+      .all() as Array<Record<string, unknown>>
+    return rows.map((r) => this.mapSource(r))
+  }
+
+  getSource(id: string): DataSource | null {
+    const row = this.db.prepare('SELECT * FROM data_sources WHERE id = ?').get(id) as
+      | Record<string, unknown>
+      | undefined
+    return row ? this.mapSource(row) : null
+  }
+
+  createSource(input: {
+    id?: string
+    name: string
+    rootPath: string
+    tier: KnowledgeTier
+    productId?: string | null
+    projectId?: string | null
+    recursive?: boolean
+    includeExts?: string[]
+    excludeRules?: string
+    watchMode?: WatchMode
+    autoApproveThreshold?: number | null
+    stats?: SourceStats
+    status?: string
+    lastSyncAt?: string | null
+  }): DataSource {
+    const id = input.id || genId('src')
+    const ts = nowIso()
+    const productId = input.tier === 'product' ? input.productId ?? null : input.productId ?? null
+    const projectId = input.tier === 'project' ? input.projectId ?? null : null
+    const stats: SourceStats = input.stats || {
+      docx: 0,
+      xlsx: 0,
+      pdf: 0,
+      md: 0,
+      txt: 0,
+      code: 0,
+      cardsCount: 0
+    }
+
+    this.db
+      .prepare(
+        `INSERT INTO data_sources
+         (id, name, root_path, tier, product_id, project_id, recursive, include_exts_json,
+          exclude_rules, watch_mode, auto_approve_threshold, status, stats_json, last_sync_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        id,
+        input.name,
+        input.rootPath,
+        input.tier,
+        productId,
+        projectId,
+        input.recursive === false ? 0 : 1,
+        JSON.stringify(
+          input.includeExts ?? ['docx', 'xlsx', 'xls', 'csv', 'pdf', 'md', 'txt', 'code']
+        ),
+        input.excludeRules ?? 'node_modules/, .git/, ~$*, .DS_Store, dist/, build/',
+        input.watchMode ?? 'realtime',
+        input.autoApproveThreshold ?? null,
+        input.status ?? 'idle',
+        JSON.stringify(stats),
+        input.lastSyncAt ?? null,
+        ts,
+        ts
+      )
+    return this.getSource(id)!
+  }
+
+  updateSourceSyncState(id: string, status: string, stats: SourceStats): void {
+    const ts = nowIso()
+    this.db
+      .prepare(
+        `UPDATE data_sources
+         SET status = ?, stats_json = ?, last_sync_at = ?, updated_at = ?
+         WHERE id = ?`
+      )
+      .run(status, JSON.stringify(stats), ts, ts, id)
+  }
+
+  removeSource(id: string): void {
+    // Mark cards from this source as source_removed so historical snapshots stay intact
+    // while removing them from future retrieval candidates (Redline R4)
+    const tx = this.db.transaction(() => {
+      const cardIds = this.db
+        .prepare(
+          `SELECT kc.id FROM knowledge_cards kc
+           INNER JOIN raw_files rf ON kc.raw_file_id = rf.id
+           WHERE rf.source_id = ? AND kc.status = 'active'`
+        )
+        .all(id) as Array<{ id: string }>
+
+      const upd = this.db.prepare(
+        `UPDATE knowledge_cards SET status = 'source_removed', updated_at = ? WHERE id = ?`
+      )
+      const ts = nowIso()
+      for (const c of cardIds) {
+        upd.run(ts, c.id)
+      }
+      this.db.prepare('DELETE FROM data_sources WHERE id = ?').run(id)
+    })
+    tx()
+  }
+
+  // ==================== Raw Files & Chunks ====================
+
+  getRawFilesBySource(sourceId: string): Array<{
+    id: string
+    sourceId: string
+    relPath: string
+    absPath: string
+    ext: string
+    fileSize: number
+    mtimeMs: number
+    sha256: string
+    parserVersion: number
+    parseStatus: string
+    isRemoved: boolean
+    docRole: FileDocRole
+    importanceScore: number
+    docReason: string
+    curated: boolean
+  }> {
+    const rows = this.db
+      .prepare('SELECT * FROM raw_files WHERE source_id = ?')
+      .all(sourceId) as Array<Record<string, unknown>>
+    return rows.map((r) => ({
+      id: String(r.id),
+      sourceId: String(r.source_id),
+      relPath: String(r.rel_path),
+      absPath: String(r.abs_path),
+      ext: String(r.ext),
+      fileSize: Number(r.file_size),
+      mtimeMs: Number(r.mtime_ms),
+      sha256: String(r.sha256),
+      parserVersion: Number(r.parser_version),
+      parseStatus: String(r.parse_status),
+      isRemoved: Boolean(r.is_removed),
+      docRole: (r.doc_role as FileDocRole) || 'reference',
+      importanceScore: Number(r.importance_score ?? 50),
+      docReason: String(r.doc_reason ?? ''),
+      curated: Boolean(r.curated)
+    }))
+  }
+
+  listCatalogedFiles(sourceId: string): CatalogedFile[] {
+    const rows = this.db
+      .prepare(
+        `SELECT rf.*,
+                ds.name AS source_name,
+                ds.project_id AS source_project_id,
+                (SELECT COUNT(*) FROM knowledge_cards kc WHERE kc.raw_file_id = rf.id AND kc.status IN ('active','pending_review')) AS card_count
+         FROM raw_files rf
+         JOIN data_sources ds ON ds.id = rf.source_id
+         WHERE rf.source_id = ? AND rf.is_removed = 0
+         ORDER BY
+           CASE rf.doc_role WHEN 'key' THEN 0 WHEN 'reference' THEN 1 ELSE 2 END,
+           rf.importance_score DESC,
+           rf.rel_path ASC`
+      )
+      .all(sourceId) as Array<Record<string, unknown>>
+    return rows.map((r) => this.mapCatalogedRow(r))
+  }
+
+  getCatalogedFileById(rawFileId: string): CatalogedFile | null {
+    const row = this.db
+      .prepare(
+        `SELECT rf.*,
+                ds.name AS source_name,
+                ds.project_id AS source_project_id,
+                (SELECT COUNT(*) FROM knowledge_cards kc WHERE kc.raw_file_id = rf.id AND kc.status IN ('active','pending_review')) AS card_count
+         FROM raw_files rf
+         JOIN data_sources ds ON ds.id = rf.source_id
+         WHERE rf.id = ?`
+      )
+      .get(rawFileId) as Record<string, unknown> | undefined
+    return row ? this.mapCatalogedRow(row) : null
+  }
+
+  listKeyDocuments(filter?: {
+    projectId?: string
+    sourceId?: string
+    includeReference?: boolean
+  }): CatalogedFile[] {
+    const conds = ['rf.is_removed = 0']
+    const params: unknown[] = []
+    if (filter?.includeReference) {
+      conds.push(`rf.doc_role IN ('key', 'reference')`)
+    } else {
+      conds.push(`rf.doc_role = 'key'`)
+    }
+    if (filter?.projectId) {
+      conds.push('ds.project_id = ?')
+      params.push(filter.projectId)
+    }
+    if (filter?.sourceId) {
+      conds.push('rf.source_id = ?')
+      params.push(filter.sourceId)
+    }
+    const rows = this.db
+      .prepare(
+        `SELECT rf.*,
+                ds.name AS source_name,
+                ds.project_id AS source_project_id,
+                (SELECT COUNT(*) FROM knowledge_cards kc WHERE kc.raw_file_id = rf.id AND kc.status IN ('active','pending_review')) AS card_count
+         FROM raw_files rf
+         JOIN data_sources ds ON ds.id = rf.source_id
+         WHERE ${conds.join(' AND ')}
+         ORDER BY
+           CASE rf.doc_role WHEN 'key' THEN 0 ELSE 1 END,
+           rf.importance_score DESC,
+           rf.rel_path ASC`
+      )
+      .all(...params) as Array<Record<string, unknown>>
+    return rows.map((r) => this.mapCatalogedRow(r))
+  }
+
+  getFileChunksWithMeta(
+    rawFileId: string
+  ): Array<{ id: string; chunkIndex: number; originAnchor: string; content: string }> {
+    const rows = this.db
+      .prepare(
+        `SELECT id, chunk_index, origin_anchor, content
+         FROM file_chunks
+         WHERE raw_file_id = ?
+         ORDER BY chunk_index ASC`
+      )
+      .all(rawFileId) as Array<Record<string, unknown>>
+    return rows.map((r) => ({
+      id: String(r.id),
+      chunkIndex: Number(r.chunk_index),
+      originAnchor: String(r.origin_anchor || ''),
+      content: String(r.content || '')
+    }))
+  }
+
+  private mapCatalogedRow(r: Record<string, unknown>): CatalogedFile {
+    const relPath = String(r.rel_path)
+    const docReason = String(r.doc_reason ?? '')
+    return {
+      id: String(r.id),
+      sourceId: String(r.source_id),
+      relPath,
+      absPath: String(r.abs_path),
+      ext: String(r.ext),
+      fileSize: Number(r.file_size),
+      mtimeMs: Number(r.mtime_ms),
+      parseStatus: String(r.parse_status),
+      isRemoved: Boolean(r.is_removed),
+      docRole: (r.doc_role as FileDocRole) || 'reference',
+      importanceScore: Number(r.importance_score ?? 50),
+      docReason,
+      curated: Boolean(r.curated),
+      cardCount: Number(r.card_count ?? 0),
+      docCategory: classifyDocumentCategory(relPath, docReason),
+      sourceName: r.source_name ? String(r.source_name) : undefined,
+      projectId: r.source_project_id ? String(r.source_project_id) : null
+    }
+  }
+
+  markRawFileCurated(rawFileId: string, curated = true): void {
+    this.db
+      .prepare('UPDATE raw_files SET curated = ? WHERE id = ?')
+      .run(curated ? 1 : 0, rawFileId)
+  }
+
+  upsertRawFile(input: {
+    id?: string
+    sourceId: string
+    relPath: string
+    absPath: string
+    ext: string
+    fileSize: number
+    mtimeMs: number
+    sha256: string
+    parserVersion?: number
+    parseStatus: 'pending' | 'parsed' | 'failed' | 'skipped'
+    errorMsg?: string | null
+    docRole?: FileDocRole
+    importanceScore?: number
+    docReason?: string
+    curated?: boolean
+  }): string {
+    const existing = this.db
+      .prepare('SELECT id, curated FROM raw_files WHERE source_id = ? AND rel_path = ?')
+      .get(input.sourceId, input.relPath) as { id: string; curated: number } | undefined
+
+    const id = existing?.id || input.id || genId('rf')
+    const ts = nowIso()
+
+    if (existing) {
+      this.db
+        .prepare(
+          `UPDATE raw_files
+           SET abs_path = ?, ext = ?, file_size = ?, mtime_ms = ?, sha256 = ?,
+               parser_version = ?, parse_status = ?, error_msg = ?, is_removed = 0,
+               doc_role = ?, importance_score = ?, doc_reason = ?, curated = ?, last_parsed_at = ?
+           WHERE id = ?`
+        )
+        .run(
+          input.absPath,
+          input.ext,
+          input.fileSize,
+          input.mtimeMs,
+          input.sha256,
+          input.parserVersion ?? 1,
+          input.parseStatus,
+          input.errorMsg ?? null,
+          input.docRole ?? 'reference',
+          input.importanceScore ?? 50,
+          input.docReason ?? '',
+          input.curated !== undefined ? (input.curated ? 1 : 0) : existing.curated,
+          ts,
+          id
+        )
+    } else {
+      this.db
+        .prepare(
+          `INSERT INTO raw_files
+           (id, source_id, rel_path, abs_path, ext, file_size, mtime_ms, sha256,
+            parser_version, parse_status, error_msg, is_removed, doc_role, importance_score, doc_reason, curated, last_parsed_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          id,
+          input.sourceId,
+          input.relPath,
+          input.absPath,
+          input.ext,
+          input.fileSize,
+          input.mtimeMs,
+          input.sha256,
+          input.parserVersion ?? 1,
+          input.parseStatus,
+          input.errorMsg ?? null,
+          input.docRole ?? 'reference',
+          input.importanceScore ?? 50,
+          input.docReason ?? '',
+          input.curated ? 1 : 0,
+          ts
+        )
+    }
+    return id
+  }
+
+  markRawFileRemoved(rawFileId: string): void {
+    const ts = nowIso()
+    const tx = this.db.transaction(() => {
+      this.db.prepare('UPDATE raw_files SET is_removed = 1 WHERE id = ?').run(rawFileId)
+      this.db
+        .prepare(
+          `UPDATE knowledge_cards
+           SET status = 'source_removed', updated_at = ?
+           WHERE raw_file_id = ? AND status = 'active'`
+        )
+        .run(ts, rawFileId)
+    })
+    tx()
+  }
+
+  deletePendingCardsForRawFile(rawFileId: string): number {
+    const rows = this.db
+      .prepare(`SELECT id FROM knowledge_cards WHERE raw_file_id = ? AND status = 'pending_review'`)
+      .all(rawFileId) as Array<{ id: string }>
+    if (rows.length === 0) return 0
+    const tx = this.db.transaction(() => {
+      const delFts = this.db.prepare('DELETE FROM knowledge_cards_fts WHERE card_id = ?')
+      const delCard = this.db.prepare('DELETE FROM knowledge_cards WHERE id = ?')
+      for (const r of rows) {
+        delFts.run(r.id)
+        delCard.run(r.id)
+      }
+    })
+    tx()
+    return rows.length
+  }
+
+  replaceFileChunks(
+    rawFileId: string,
+    chunks: Array<{ originAnchor: string; content: string; tokenCount: number; sha256: string }>
+  ): void {
+    const tx = this.db.transaction(() => {
+      this.db.prepare('DELETE FROM file_chunks WHERE raw_file_id = ?').run(rawFileId)
+      const stmt = this.db.prepare(
+        `INSERT INTO file_chunks (id, raw_file_id, chunk_index, origin_anchor, content, token_count, sha256)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      chunks.forEach((c, idx) => {
+        stmt.run(genId('chk'), rawFileId, idx, c.originAnchor, c.content, c.tokenCount, c.sha256)
+      })
+    })
+    tx()
+  }
+
+  // ==================== Knowledge Cards & Strict 3-Tier Isolation ====================
+
+  createCard(input: {
+    id?: string
+    tier: KnowledgeTier
+    productId?: string | null
+    projectId?: string | null
+    rawFileId?: string | null
+    cardType: KnowledgeCardType
+    status?: KnowledgeCardStatus
+    title: string
+    content: string
+    originLabel: string
+    originAnchor?: string
+    versionLabel?: string
+    confidence?: number
+    applicableCondition?: string | null
+    promotedFromCardId?: string | null
+    usedCount?: number
+  }): KnowledgeCard {
+    const id = input.id || genId('k')
+    const ts = nowIso()
+    const projectId = input.tier === 'project' ? input.projectId ?? null : null
+    const productId = input.tier === 'product' ? input.productId ?? null : input.productId ?? null
+
+    const tx = this.db.transaction(() => {
+      this.db
+        .prepare(
+          `INSERT INTO knowledge_cards
+           (id, tier, product_id, project_id, raw_file_id, card_type, status, title, content,
+            origin_label, origin_anchor, version_label, confidence, applicable_condition,
+            superseded_by, promoted_from_card_id, used_count, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`
+        )
+        .run(
+          id,
+          input.tier,
+          productId,
+          projectId,
+          input.rawFileId ?? null,
+          input.cardType,
+          input.status ?? 'pending_review',
+          input.title,
+          input.content,
+          input.originLabel,
+          input.originAnchor ?? '',
+          input.versionLabel ?? 'V1.0',
+          input.confidence ?? 90,
+          input.applicableCondition ?? null,
+          input.promotedFromCardId ?? null,
+          input.usedCount ?? 0,
+          ts,
+          ts
+        )
+      this.upsertFts(id, input.title, input.content, input.originLabel)
+    })
+    tx()
+    return this.getCard(id)!
+  }
+
+  getCard(id: string): KnowledgeCard | null {
+    const row = this.db.prepare('SELECT * FROM knowledge_cards WHERE id = ?').get(id) as
+      | Record<string, unknown>
+      | undefined
+    return row ? this.mapCard(row) : null
+  }
+
+  updateCard(
+    id: string,
+    patch: Partial<{
+      title: string
+      content: string
+      cardType: KnowledgeCardType
+      status: KnowledgeCardStatus
+      versionLabel: string
+      applicableCondition: string | null
+      supersededBy: string | null
+    }>
+  ): KnowledgeCard {
+    const cur = this.getCard(id)
+    if (!cur) throw new Error(`知识卡片不存在: ${id}`)
+    const ts = nowIso()
+    const nextTitle = patch.title ?? cur.title
+    const nextContent = patch.content ?? cur.content
+
+    const tx = this.db.transaction(() => {
+      this.db
+        .prepare(
+          `UPDATE knowledge_cards
+           SET title = ?, content = ?, card_type = ?, status = ?, version_label = ?,
+               applicable_condition = ?, superseded_by = ?, updated_at = ?
+           WHERE id = ?`
+        )
+        .run(
+          nextTitle,
+          nextContent,
+          patch.cardType ?? cur.cardType,
+          patch.status ?? cur.status,
+          patch.versionLabel ?? cur.versionLabel,
+          patch.applicableCondition !== undefined
+            ? patch.applicableCondition
+            : cur.applicableCondition,
+          patch.supersededBy !== undefined ? patch.supersededBy : cur.supersededBy,
+          ts,
+          id
+        )
+      this.upsertFts(id, nextTitle, nextContent, cur.originLabel)
+    })
+    tx()
+    return this.getCard(id)!
+  }
+
+  incrementUsedCount(cardIds: string[]): void {
+    const stmt = this.db.prepare('UPDATE knowledge_cards SET used_count = used_count + 1 WHERE id = ?')
+    const tx = this.db.transaction(() => {
+      for (const id of cardIds) stmt.run(id)
+    })
+    tx()
+  }
+
+  listCards(filter?: {
+    tier?: KnowledgeTier | 'all'
+    projectId?: string | null
+    productId?: string | null
+    cardType?: KnowledgeCardType | 'all'
+    status?: KnowledgeCardStatus
+    search?: string
+  }): KnowledgeCard[] {
+    const clauses: string[] = []
+    const params: unknown[] = []
+
+    clauses.push('status = ?')
+    params.push(filter?.status ?? 'active')
+
+    if (filter?.tier && filter.tier !== 'all') {
+      clauses.push('tier = ?')
+      params.push(filter.tier)
+    }
+    if (filter?.projectId) {
+      clauses.push('project_id = ?')
+      params.push(filter.projectId)
+    }
+    if (filter?.productId) {
+      clauses.push('product_id = ?')
+      params.push(filter.productId)
+    }
+    if (filter?.cardType && filter.cardType !== 'all') {
+      clauses.push('card_type = ?')
+      params.push(filter.cardType)
+    }
+    if (filter?.search && filter.search.trim()) {
+      const q = `%${filter.search.trim()}%`
+      clauses.push('(title LIKE ? OR content LIKE ? OR origin_label LIKE ?)')
+      params.push(q, q, q)
+    }
+
+    const sql = `SELECT * FROM knowledge_cards WHERE ${clauses.join(' AND ')} ORDER BY updated_at DESC`
+    const rows = this.db.prepare(sql).all(...params) as Array<Record<string, unknown>>
+    return rows.map((r) => this.mapCard(r))
+  }
+
+  /**
+   * STRICT 3-TIER ISOLATION QUERY (Architecture Redline R2):
+   * - scope='project': returns personal + product(productId) + project(projectId).
+   *   NEVER returns cards from any other projectId!
+   * - scope='product': returns personal + product(productId).
+   * - scope='personal': returns personal only.
+   * - scope='all': returns all active cards (only for explicit global drawer scope).
+   */
+  listCardsForScope(opts: {
+    scope: 'project' | 'product' | 'personal' | 'all'
+    projectId?: string | null
+    productId?: string | null
+  }): KnowledgeCard[] {
+    if (opts.scope === 'personal') {
+      const rows = this.db
+        .prepare(
+          `SELECT * FROM knowledge_cards
+           WHERE status = 'active' AND tier = 'personal'
+           ORDER BY used_count DESC, updated_at DESC`
+        )
+        .all() as Array<Record<string, unknown>>
+      return rows.map((r) => this.mapCard(r))
+    }
+
+    if (opts.scope === 'product') {
+      const rows = this.db
+        .prepare(
+          `SELECT * FROM knowledge_cards
+           WHERE status = 'active'
+             AND (tier = 'personal' OR (tier = 'product' AND (? IS NULL OR product_id = ?)))
+           ORDER BY used_count DESC, updated_at DESC`
+        )
+        .all(opts.productId ?? null, opts.productId ?? null) as Array<Record<string, unknown>>
+      return rows.map((r) => this.mapCard(r))
+    }
+
+    if (opts.scope === 'project') {
+      if (!opts.projectId) {
+        return this.listCardsForScope({ scope: 'personal' })
+      }
+      const rows = this.db
+        .prepare(
+          `SELECT * FROM knowledge_cards
+           WHERE status = 'active'
+             AND (
+               tier = 'personal'
+               OR (tier = 'product' AND (? IS NULL OR product_id = ?))
+               OR (tier = 'project' AND project_id = ?)
+             )
+           ORDER BY
+             CASE tier WHEN 'project' THEN 0 WHEN 'product' THEN 1 ELSE 2 END,
+             used_count DESC, updated_at DESC`
+        )
+        .all(opts.productId ?? null, opts.productId ?? null, opts.projectId) as Array<
+        Record<string, unknown>
+      >
+      return rows.map((r) => this.mapCard(r))
+    }
+
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM knowledge_cards WHERE status = 'active' ORDER BY used_count DESC, updated_at DESC`
+      )
+      .all() as Array<Record<string, unknown>>
+    return rows.map((r) => this.mapCard(r))
+  }
+
+  /**
+   * FTS5 CJK Bigram search strictly constrained by 3-tier isolation predicates.
+   */
+  searchCardsScoped(opts: ScopedSearchOptions): Array<{ card: KnowledgeCard; score: number }> {
+    const limit = opts.limit ?? 10
+    const matchQuery = buildFtsMatchQuery(opts.query)
+
+    if (!matchQuery) {
+      return this.listCardsForScope(opts)
+        .slice(0, limit)
+        .map((card, i) => ({ card, score: 1 / (60 + i + 1) }))
+    }
+
+    const scopeParts: string[] = ["kc.status = 'active'"]
+    const params: unknown[] = [matchQuery]
+
+    if (opts.scope === 'personal') {
+      scopeParts.push("kc.tier = 'personal'")
+    } else if (opts.scope === 'product') {
+      scopeParts.push("(kc.tier = 'personal' OR (kc.tier = 'product' AND (? IS NULL OR kc.product_id = ?)))")
+      params.push(opts.productId ?? null, opts.productId ?? null)
+    } else if (opts.scope === 'project') {
+      if (!opts.projectId) {
+        scopeParts.push("kc.tier = 'personal'")
+      } else {
+        scopeParts.push(
+          "(kc.tier = 'personal' OR (kc.tier = 'product' AND (? IS NULL OR kc.product_id = ?)) OR (kc.tier = 'project' AND kc.project_id = ?))"
+        )
+        params.push(opts.productId ?? null, opts.productId ?? null, opts.projectId)
+      }
+    }
+
+    if (opts.cardType) {
+      scopeParts.push('kc.card_type = ?')
+      params.push(opts.cardType)
+    }
+
+    params.push(limit * 2)
+
+    const sql = `
+      SELECT kc.*, bm25(knowledge_cards_fts, 2.0, 1.0, 0.5) AS rank_score
+      FROM knowledge_cards_fts fts
+      INNER JOIN knowledge_cards kc ON kc.id = fts.card_id
+      WHERE knowledge_cards_fts MATCH ?
+        AND ${scopeParts.join(' AND ')}
+      ORDER BY rank_score ASC
+      LIMIT ?
+    `
+
+    const rows = this.db.prepare(sql).all(...params) as Array<Record<string, unknown>>
+    const results = rows.map((r, idx) => {
+      const card = this.mapCard(r)
+      const tierWeight = card.tier === 'project' ? 0.008 : card.tier === 'product' ? 0.004 : 0.002
+      const score = 1 / (60 + idx + 1) + tierWeight
+      return { card, score }
+    })
+
+    // Sort by combined RRF + tier score descending
+    results.sort((a, b) => b.score - a.score)
+    return results.slice(0, limit)
+  }
+
+  listQueue(): KnowledgeCard[] {
+    return this.listCards({ status: 'pending_review' })
+  }
+
+  reviewQueueItem(id: string, action: 'approve' | 'reject', edit?: { title?: string; content?: string }): KnowledgeCard {
+    return this.updateCard(id, {
+      title: edit?.title,
+      content: edit?.content,
+      status: action === 'approve' ? 'active' : 'rejected',
+      versionLabel: action === 'approve' ? '复核确认' : '已驳回'
+    })
+  }
+
+  batchApproveQueue(ids?: string[]): number {
+    const queue = this.listQueue()
+    const targetIds = ids && ids.length > 0 ? ids : queue.map((q) => q.id)
+    const ts = nowIso()
+    const stmt = this.db.prepare(
+      `UPDATE knowledge_cards
+       SET status = 'active', version_label = '批量复核确认', updated_at = ?
+       WHERE id = ? AND status = 'pending_review'`
+    )
+    let count = 0
+    const tx = this.db.transaction(() => {
+      for (const id of targetIds) {
+        const res = stmt.run(ts, id)
+        count += res.changes
+      }
+    })
+    tx()
+    return count
+  }
+
+  batchRejectQueue(ids?: string[]): number {
+    const queue = this.listQueue()
+    const targetIds = ids && ids.length > 0 ? ids : queue.map((q) => q.id)
+    const tx = this.db.transaction(() => {
+      const delFts = this.db.prepare('DELETE FROM knowledge_cards_fts WHERE card_id = ?')
+      const upd = this.db.prepare(
+        `UPDATE knowledge_cards SET status = 'rejected', updated_at = ? WHERE id = ? AND status = 'pending_review'`
+      )
+      const ts = nowIso()
+      let count = 0
+      for (const id of targetIds) {
+        const res = upd.run(ts, id)
+        if (res.changes > 0) {
+          delFts.run(id)
+          count += res.changes
+        }
+      }
+      return count
+    })
+    return tx()
+  }
+
+  getFileChunks(rawFileId: string): Array<{ originAnchor: string; content: string; tokenCount: number; sha256: string }> {
+    const rows = this.db
+      .prepare('SELECT origin_anchor, content, token_count, sha256 FROM file_chunks WHERE raw_file_id = ? ORDER BY chunk_index ASC')
+      .all(rawFileId) as Array<Record<string, unknown>>
+    return rows.map((r) => ({
+      originAnchor: String(r.origin_anchor),
+      content: String(r.content),
+      tokenCount: Number(r.token_count),
+      sha256: String(r.sha256)
+    }))
+  }
+
+  // ==================== Conflicts ====================
+
+  createConflict(input: {
+    id?: string
+    tier: KnowledgeTier
+    projectId?: string | null
+    productId?: string | null
+    businessObject: string
+    oldCardId: string
+    newCardId: string
+    aiAdvice: string
+  }): ConflictRecord {
+    const id = input.id || genId('cf')
+    const ts = nowIso()
+    this.db
+      .prepare(
+        `INSERT INTO conflict_records
+         (id, tier, project_id, product_id, business_object, old_card_id, new_card_id, ai_advice, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)`
+      )
+      .run(
+        id,
+        input.tier,
+        input.projectId ?? null,
+        input.productId ?? null,
+        input.businessObject,
+        input.oldCardId,
+        input.newCardId,
+        input.aiAdvice,
+        ts
+      )
+    return this.getConflict(id)!
+  }
+
+  getConflict(id: string): ConflictRecord | null {
+    const r = this.db.prepare('SELECT * FROM conflict_records WHERE id = ?').get(id) as
+      | Record<string, unknown>
+      | undefined
+    return r ? this.mapConflict(r) : null
+  }
+
+  listConflicts(status: ConflictStatus | 'all' = 'open'): ConflictRecord[] {
+    const sql =
+      status === 'all'
+        ? 'SELECT * FROM conflict_records ORDER BY created_at DESC'
+        : 'SELECT * FROM conflict_records WHERE status = ? ORDER BY created_at DESC'
+    const rows = (status === 'all' ? this.db.prepare(sql).all() : this.db.prepare(sql).all(status)) as Array<
+      Record<string, unknown>
+    >
+    return rows.map((r) => this.mapConflict(r))
+  }
+
+  resolveConflict(
+    id: string,
+    mode: 'replace' | 'coexist' | 'todo',
+    resolutionNote = ''
+  ): ConflictRecord {
+    const cf = this.getConflict(id)
+    if (!cf) throw new Error(`冲突记录不存在: ${id}`)
+    const ts = nowIso()
+    const statusMap: Record<typeof mode, ConflictStatus> = {
+      replace: 'resolved_replace',
+      coexist: 'resolved_coexist',
+      todo: 'resolved_todo'
+    }
+
+    const tx = this.db.transaction(() => {
+      if (mode === 'replace') {
+        this.updateCard(cf.oldCardId, { status: 'archived', supersededBy: cf.newCardId })
+        this.updateCard(cf.newCardId, { status: 'active', versionLabel: '冲突裁决生效' })
+      } else if (mode === 'coexist') {
+        this.updateCard(cf.newCardId, {
+          status: 'active',
+          applicableCondition: resolutionNote || '并存保留（按适用条件区分）'
+        })
+      }
+      this.db
+        .prepare(
+          `UPDATE conflict_records
+           SET status = ?, resolution_note = ?, resolved_at = ?
+           WHERE id = ?`
+        )
+        .run(statusMap[mode], resolutionNote || null, ts, id)
+    })
+    tx()
+    return this.getConflict(id)!
+  }
+
+  // ==================== Personal Profile ====================
+
+  getPersonalProfile(): PersonalProfile {
+    const personalCards = this.listCards({ tier: 'personal', status: 'active' })
+    const totalDeliverables = (
+      this.db.prepare('SELECT COUNT(*) AS cnt FROM deliverables').get() as { cnt: number }
+    ).cnt
+    const templateCount = (
+      this.db.prepare('SELECT COUNT(*) AS cnt FROM templates').get() as { cnt: number }
+    ).cnt
+
+    const domainSet = new Set<string>()
+    for (const c of personalCards) {
+      domainSet.add(c.cardType)
+    }
+
+    const benchmarks = personalCards
+      .filter((c) => c.cardType === '案例经验')
+      .slice(0, 8)
+      .map((c) => ({
+        workType: c.title,
+        effortRange: c.versionLabel || '个人沉淀',
+        riskRange: c.originLabel
+      }))
+
+    return {
+      personalCardCount: personalCards.length,
+      deliverableTypeCount: templateCount,
+      totalDeliverables,
+      domains: Array.from(domainSet),
+      benchmarks
+    }
+  }
+
+  // ==================== Helpers ====================
+
+  private upsertFts(cardId: string, title: string, content: string, originLabel: string): void {
+    this.db.prepare('DELETE FROM knowledge_cards_fts WHERE card_id = ?').run(cardId)
+    this.db
+      .prepare(
+        `INSERT INTO knowledge_cards_fts (card_id, title_tokens, content_tokens, origin_tokens)
+         VALUES (?, ?, ?, ?)`
+      )
+      .run(
+        cardId,
+        tokenizeCjkForFts(title),
+        tokenizeCjkForFts(content),
+        tokenizeCjkForFts(originLabel)
+      )
+  }
+
+  private mapSource(r: Record<string, unknown>): DataSource {
+    return {
+      id: String(r.id),
+      name: String(r.name),
+      rootPath: String(r.root_path),
+      tier: r.tier as KnowledgeTier,
+      productId: r.product_id ? String(r.product_id) : null,
+      projectId: r.project_id ? String(r.project_id) : null,
+      recursive: Boolean(r.recursive),
+      includeExts: safeJsonParse<string[]>(String(r.include_exts_json), []),
+      excludeRules: String(r.exclude_rules),
+      watchMode: r.watch_mode as WatchMode,
+      autoApproveThreshold:
+        r.auto_approve_threshold !== null && r.auto_approve_threshold !== undefined
+          ? Number(r.auto_approve_threshold)
+          : null,
+      status: String(r.status),
+      stats: safeJsonParse<SourceStats>(String(r.stats_json), {
+        docx: 0,
+        xlsx: 0,
+        pdf: 0,
+        md: 0,
+        txt: 0,
+        code: 0
+      }),
+      lastSyncAt: r.last_sync_at ? String(r.last_sync_at) : null,
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at)
+    }
+  }
+
+  private mapCard(r: Record<string, unknown>): KnowledgeCard {
+    return {
+      id: String(r.id),
+      tier: r.tier as KnowledgeTier,
+      productId: r.product_id ? String(r.product_id) : null,
+      projectId: r.project_id ? String(r.project_id) : null,
+      rawFileId: r.raw_file_id ? String(r.raw_file_id) : null,
+      cardType: r.card_type as KnowledgeCardType,
+      status: r.status as KnowledgeCardStatus,
+      title: String(r.title),
+      content: String(r.content),
+      originLabel: String(r.origin_label),
+      originAnchor: String(r.origin_anchor),
+      versionLabel: String(r.version_label),
+      confidence: Number(r.confidence),
+      applicableCondition: r.applicable_condition ? String(r.applicable_condition) : null,
+      supersededBy: r.superseded_by ? String(r.superseded_by) : null,
+      promotedFromCardId: r.promoted_from_card_id ? String(r.promoted_from_card_id) : null,
+      usedCount: Number(r.used_count),
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at)
+    }
+  }
+
+  private mapConflict(r: Record<string, unknown>): ConflictRecord {
+    const oldCardId = String(r.old_card_id)
+    const newCardId = String(r.new_card_id)
+    return {
+      id: String(r.id),
+      tier: r.tier as KnowledgeTier,
+      projectId: r.project_id ? String(r.project_id) : null,
+      productId: r.product_id ? String(r.product_id) : null,
+      businessObject: String(r.business_object),
+      oldCardId,
+      newCardId,
+      oldCard: this.getCard(oldCardId) || undefined,
+      newCard: this.getCard(newCardId) || undefined,
+      aiAdvice: String(r.ai_advice),
+      status: r.status as ConflictStatus,
+      resolutionNote: r.resolution_note ? String(r.resolution_note) : null,
+      createdAt: String(r.created_at),
+      resolvedAt: r.resolved_at ? String(r.resolved_at) : null
+    }
+  }
+}

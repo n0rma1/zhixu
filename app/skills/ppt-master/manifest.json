@@ -1,0 +1,15 @@
+{
+  "name": "ppt-master",
+  "version": "2.0.0",
+  "description": "知序内置原生可编辑 PPT 生成引擎（Design Spec → 16:9 SVG → Native DrawingML .pptx）",
+  "canvas": {
+    "ratio": "16:9",
+    "widthPx": 960,
+    "heightPx": 540,
+    "widthIn": 13.333,
+    "heightIn": 7.5
+  },
+  "themes": ["navy", "indigo", "minimal"],
+  "layouts": ["cover", "kpi", "arch", "timeline", "cards"],
+  "pipeline": "Source → Design Spec → SVG Slides → Native DrawingML (.pptx)"
+}

@@ -1,0 +1,1151 @@
+import React, { useEffect, useState } from 'react'
+import { Check, Download, FolderSearch, Plus, Search, Shield, X } from 'lucide-react'
+import { IPC_CHANNELS } from '@shared/ipc/channels'
+import type {
+  ExportFormat,
+  GlobalSearchResult,
+  KnowledgeTier,
+  PlanPriority,
+  PlanStatus,
+  PreviewScanResult,
+  Product,
+  Project,
+  PromotePreview,
+  ProviderType,
+  WatchMode,
+  WorkLine
+} from '@shared/types/domain'
+import { useAppStore } from '../stores/appStore'
+import { KnowledgeModals } from './KnowledgeModals'
+import { OnboardingModal } from './OnboardingModal'
+import { TemplateModals } from './TemplateModals'
+import { WizardModal } from './WizardModal'
+
+export const ModalsRoot: React.FC = () => {
+  const { modal } = useAppStore()
+  if (modal.type === 'none') return null
+  if (modal.type === 'onboarding') return <OnboardingModal />
+  if (modal.type === 'wizard') return <WizardModal />
+  if (modal.type === 'tplEditor' || modal.type === 'sampleImport' || modal.type === 'habitOptimize') {
+    return <TemplateModals />
+  }
+  if (
+    modal.type === 'curateSource' ||
+    modal.type === 'confirmCard' ||
+    modal.type === 'batchConfirmCards' ||
+    modal.type === 'editCard' ||
+    modal.type === 'docViewer'
+  ) {
+    return <KnowledgeModals />
+  }
+  if (modal.type === 'search') return <GlobalSearchModal />
+  if (modal.type === 'quickModel') return <QuickModelModal />
+  if (modal.type === 'addProvider') return <AddProviderModal />
+  if (modal.type === 'newProject') return <NewProjectModal />
+  if (modal.type === 'folderScan') return <FolderScanModal />
+  if (modal.type === 'promote') return <PromoteModal />
+  if (modal.type === 'export') return <ExportDeliverableModal />
+  if (modal.type === 'planTask') return <PlanTaskModal />
+  if (modal.type === 'planExport') return <PlanExportModal />
+  if (modal.type === 'newTodo') return <NewTodoModal />
+  if (modal.type === 'weeklyReport') return <WeeklyReportModal />
+  return null
+}
+
+const GlobalSearchModal: React.FC = () => {
+  const { closeModal, openProject, openStudio, setPage, setModal, invoke } = useAppStore()
+  const [query, setQuery] = useState('')
+  const [res, setRes] = useState<GlobalSearchResult | null>(null)
+
+  useEffect(() => {
+    const t = setTimeout(async () => {
+      if (!query.trim()) {
+        setRes(null)
+        return
+      }
+      const data = await invoke<GlobalSearchResult>(IPC_CHANNELS.APP_GLOBAL_SEARCH, { query })
+      if (data) setRes(data)
+    }, 180)
+    return () => clearTimeout(t)
+  }, [query])
+
+  return (
+    <div className="modal-backdrop" onClick={closeModal}>
+      <div className="modal-box" onClick={(e) => e.stopPropagation()}>
+        <div className="m-head">
+          <div className="row flex1">
+            <Search size={16} />
+            <input
+              autoFocus
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="全局检索项目、三层知识（支持中文分词）、交付物与模板…"
+              style={{ border: 'none', boxShadow: 'none', padding: 0 }}
+            />
+          </div>
+          <button className="btn ghost sm" onClick={closeModal}>
+            <X size={16} />
+          </button>
+        </div>
+        <div className="m-body stack">
+          {!res ? (
+            <div className="subtle">输入关键词开始本地 SQLite + FTS5 实时检索…</div>
+          ) : (
+            <>
+              {res.projects.length > 0 && (
+                <div className="stack gap6">
+                  <span className="subtle">项目 ({res.projects.length})</span>
+                  {res.projects.map((p) => (
+                    <div key={p.id} className="lrow" style={{ cursor: 'pointer' }} onClick={() => openProject(p.id)}>
+                      <span className="proj-dot" style={{ background: p.color }} />
+                      <strong>{p.name}</strong>
+                      <span className="pill">{p.line}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {res.deliverables.length > 0 && (
+                <div className="stack gap6">
+                  <span className="subtle">交付物 ({res.deliverables.length})</span>
+                  {res.deliverables.map((d) => (
+                    <div key={d.id} className="lrow" style={{ cursor: 'pointer' }} onClick={() => openStudio(d.id)}>
+                      <span className="pill blue">{d.mode}</span>
+                      <strong>{d.title}</strong>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {res.cards.length > 0 && (
+                <div className="stack gap6">
+                  <span className="subtle">三层知识卡片 ({res.cards.length})</span>
+                  {res.cards.map((c) => (
+                    <div key={c.id} className="lrow" style={{ cursor: 'pointer' }} onClick={() => setPage('kb')}>
+                      <span className="pill">{c.cardType}</span>
+                      <div className="col flex1">
+                        <strong>{c.title}</strong>
+                        <span className="subtle ellipsis">{c.originLabel}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {res.templates.length > 0 && (
+                <div className="stack gap6">
+                  <span className="subtle">六要素模板 ({res.templates.length})</span>
+                  {res.templates.map((t) => (
+                    <div
+                      key={t.id}
+                      className="lrow"
+                      style={{ cursor: 'pointer' }}
+                      onClick={() => setModal({ type: 'wizard', templateId: t.id })}
+                    >
+                      <span className="pill purple">{t.groupLine}</span>
+                      <strong>{t.name}</strong>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+const QuickModelModal: React.FC = () => {
+  const { providers, closeModal, setPage, invoke, bootstrap, toast } = useAppStore()
+  const switchModel = async (id: string) => {
+    await invoke(IPC_CHANNELS.MODEL_SET_DEFAULT, { id })
+    await bootstrap()
+    closeModal()
+    toast('已切换默认模型引擎')
+  }
+  return (
+    <div className="modal-backdrop" onClick={closeModal}>
+      <div className="modal-box" onClick={(e) => e.stopPropagation()}>
+        <div className="m-head">
+          <h2>快速切换默认模型引擎</h2>
+          <button className="btn ghost sm" onClick={closeModal}>
+            <X size={16} />
+          </button>
+        </div>
+        <div className="m-body stack">
+          {providers.map((p) => (
+            <div key={p.id} className="card card-pad between">
+              <div className="col gap4">
+                <strong>{p.name}</strong>
+                <span className="subtle">{p.config.desc || p.config.endpoint}</span>
+              </div>
+              {p.isDefault ? (
+                <span className="pill blue">当前默认</span>
+              ) : (
+                <button className="btn soft sm" onClick={() => switchModel(p.id)}>
+                  切换使用
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+        <div className="m-foot">
+          <button className="btn" onClick={() => setPage('settings')}>
+            进入详细模型与路由设置
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+const AddProviderModal: React.FC = () => {
+  const { closeModal, invoke, bootstrap, toast } = useAppStore()
+  const [name, setName] = useState('')
+  const [type, setType] = useState<ProviderType>('openai')
+  const [endpoint, setEndpoint] = useState('https://api.openai.com/v1')
+  const [model, setModel] = useState('gpt-4o')
+  const [apiKey, setApiKey] = useState('')
+  const [maskEnabled, setMaskEnabled] = useState(true)
+
+  const submit = async () => {
+    if (!name.trim()) return toast('请填写模型显示名称')
+    await invoke(IPC_CHANNELS.MODEL_UPSERT_PROVIDER, {
+      name: name.trim(),
+      type,
+      config: { endpoint, model, desc: `自定义 ${type.toUpperCase()} 模型配置` },
+      apiKey: apiKey.trim() || undefined,
+      maskEnabled
+    })
+    await bootstrap()
+    closeModal()
+    toast(`已新增模型提供方「${name}」，API Key 已加密存入系统密钥链`)
+  }
+
+  return (
+    <div className="modal-backdrop" onClick={closeModal}>
+      <div className="modal-box" onClick={(e) => e.stopPropagation()}>
+        <div className="m-head">
+          <h2>新增模型提供方（Provider）</h2>
+          <button className="btn ghost sm" onClick={closeModal}>
+            <X size={16} />
+          </button>
+        </div>
+        <div className="m-body stack">
+          <div className="grid2">
+            <label className="field">
+              <span>显示名称 *</span>
+              <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="如：通义千问 / Claude 3.7" />
+            </label>
+            <label className="field">
+              <span>协议类型</span>
+              <select value={type} onChange={(e) => setType(e.target.value as ProviderType)}>
+                <option value="openai">OpenAI 兼容 API</option>
+                <option value="anthropic">Anthropic 兼容 API</option>
+                <option value="gemini">Google Gemini API</option>
+                <option value="ollama">本地 Ollama</option>
+                <option value="ccr">本地 CCR 网关</option>
+                <option value="codex">本地 Codex CLI</option>
+              </select>
+            </label>
+          </div>
+          <div className="grid2">
+            <label className="field">
+              <span>Base URL / 可执行路径</span>
+              <input type="text" value={endpoint} onChange={(e) => setEndpoint(e.target.value)} />
+            </label>
+            <label className="field">
+              <span>模型 ID</span>
+              <input type="text" value={model} onChange={(e) => setModel(e.target.value)} />
+            </label>
+          </div>
+          <label className="field">
+            <span>API Key（经系统密钥链加密存储，绝不明文落盘）</span>
+            <input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="sk-..." />
+          </label>
+          <label className="row gap6" style={{ fontSize: 12.5 }}>
+            <input type="checkbox" checked={maskEnabled} onChange={(e) => setMaskEnabled(e.target.checked)} />
+            启用云端发送前自动脱敏与流式还原
+          </label>
+        </div>
+        <div className="m-foot">
+          <button className="btn" onClick={closeModal}>
+            取消
+          </button>
+          <button className="btn solid" onClick={submit}>
+            保存提供方
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+const PROJECT_COLORS = [
+  { hex: '#4361ee', label: '品牌蓝' },
+  { hex: '#0d9468', label: '翡翠绿' },
+  { hex: '#7c3aed', label: '紫罗兰' },
+  { hex: '#0891b2', label: '青蓝色' },
+  { hex: '#d97706', label: '琥珀橙' },
+  { hex: '#dc2626', label: '珊瑚红' }
+] as const
+
+const NewProjectModal: React.FC = () => {
+  const { products, closeModal, openProject, invoke, bootstrap, toast } = useAppStore()
+  const [name, setName] = useState('')
+  const [line, setLine] = useState<WorkLine>('交付实施')
+  const [productId, setProductId] = useState(products[0]?.id || '')
+  const [creatingProduct, setCreatingProduct] = useState(products.length === 0)
+  const [newProductName, setNewProductName] = useState('')
+  const [color, setColor] = useState<string>(PROJECT_COLORS[0].hex)
+  const [description, setDescription] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+
+  const submit = async () => {
+    if (!name.trim()) return toast('请填写项目名称')
+    setSubmitting(true)
+
+    let resolvedProductId: string | null = productId || null
+    if (creatingProduct && newProductName.trim()) {
+      const createdProd = await invoke<Product>(IPC_CHANNELS.PRODUCT_CREATE, {
+        name: newProductName.trim(),
+        currentVersion: 'V1.0',
+        description: ''
+      })
+      if (!createdProd) {
+        setSubmitting(false)
+        return
+      }
+      resolvedProductId = createdProd.id
+    }
+
+    const created = await invoke<Project>(IPC_CHANNELS.PROJECT_CREATE, {
+      name: name.trim(),
+      line,
+      productId: resolvedProductId,
+      color,
+      description
+    })
+    setSubmitting(false)
+    if (created) {
+      await bootstrap()
+      openProject(created.id)
+      toast(`已创建项目《${created.name}》`)
+    }
+  }
+
+  return (
+    <div className="modal-backdrop" onClick={closeModal}>
+      <div className="modal-box" onClick={(e) => e.stopPropagation()}>
+        <div className="m-head">
+          <h2>新建项目空间</h2>
+          <button className="btn ghost sm" onClick={closeModal}>
+            <X size={16} />
+          </button>
+        </div>
+        <div className="m-body stack">
+          <label className="field">
+            <span>项目名称 *</span>
+            <input
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="请输入项目名称"
+            />
+          </label>
+          <div className="grid2">
+            <label className="field">
+              <span>工作流剧本</span>
+              <select value={line} onChange={(e) => setLine(e.target.value as WorkLine)}>
+                <option value="交付实施">交付实施</option>
+                <option value="售前">售前</option>
+                <option value="产品">产品</option>
+              </select>
+            </label>
+            <div className="field">
+              <div className="between">
+                <span>关联标准产品线</span>
+                {products.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn ghost xs"
+                    onClick={() => {
+                      setCreatingProduct(!creatingProduct)
+                      setNewProductName('')
+                    }}
+                  >
+                    {creatingProduct ? '选择已有产品线' : '+ 新增产品线'}
+                  </button>
+                )}
+              </div>
+              {creatingProduct ? (
+                <input
+                  type="text"
+                  value={newProductName}
+                  onChange={(e) => setNewProductName(e.target.value)}
+                  placeholder="输入新标准产品线名称（留空则不关联）"
+                />
+              ) : (
+                <select value={productId} onChange={(e) => setProductId(e.target.value)}>
+                  <option value="">不关联</option>
+                  {products.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+          </div>
+
+          <div className="field">
+            <span>标识色</span>
+            <div className="row wrap gap8">
+              {PROJECT_COLORS.map((c) => {
+                const selected = color === c.hex
+                return (
+                  <button
+                    key={c.hex}
+                    type="button"
+                    className="btn sm"
+                    onClick={() => setColor(c.hex)}
+                    style={{
+                      borderColor: selected ? c.hex : 'var(--border-strong)',
+                      background: selected ? `${c.hex}14` : '#fff',
+                      color: selected ? c.hex : 'var(--text)',
+                      fontWeight: selected ? 600 : 500
+                    }}
+                  >
+                    <span
+                      style={{
+                        width: 11,
+                        height: 11,
+                        borderRadius: '50%',
+                        background: c.hex,
+                        display: 'inline-block',
+                        flexShrink: 0,
+                        boxShadow: 'inset 0 0 0 1px rgba(0,0,0,0.12)'
+                      }}
+                    />
+                    {c.label}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
+          <label className="field">
+            <span>项目简述</span>
+            <textarea rows={3} value={description} onChange={(e) => setDescription(e.target.value)} />
+          </label>
+        </div>
+        <div className="m-foot">
+          <button className="btn" onClick={closeModal}>
+            取消
+          </button>
+          <button className="btn solid" disabled={submitting} onClick={submit}>
+            {submitting ? '正在创建…' : '创建项目'}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+const FolderScanModal: React.FC = () => {
+  const {
+    modal,
+    projects,
+    products,
+    setModal,
+    closeModal,
+    setPage,
+    setKbTab,
+    invoke,
+    bootstrap,
+    toast
+  } = useAppStore()
+  const presetProj = modal.type === 'folderScan' ? modal.projectId : undefined
+
+  const [rootPath, setRootPath] = useState('')
+  const [name, setName] = useState('')
+  const [tier, setTier] = useState<KnowledgeTier>('project')
+  const [projectId, setProjectId] = useState(presetProj || projects[0]?.id || '')
+  const [productId, setProductId] = useState(products[0]?.id || '')
+  const [newProductName, setNewProductName] = useState('')
+  const [creatingProduct, setCreatingProduct] = useState(products.length === 0)
+  const [watchMode, setWatchMode] = useState<WatchMode>('realtime')
+  const [excludeRules, setExcludeRules] = useState('node_modules/, .git/, ~$*, .DS_Store, dist/, build/')
+  const [preview, setPreview] = useState<PreviewScanResult | null>(null)
+  const [scanning, setScanning] = useState(false)
+
+  const pickDirectory = async () => {
+    const res = await invoke<{ canceled: boolean; path: string | null }>(IPC_CHANNELS.APP_PICK_DIRECTORY)
+    if (res && !res.canceled && res.path) {
+      setRootPath(res.path)
+      const folderName = res.path.split(/[\\/]/).filter(Boolean).pop() || '本地资料目录'
+      setName(folderName)
+      const p = await invoke<PreviewScanResult>(IPC_CHANNELS.SOURCE_PREVIEW_SCAN, {
+        rootPath: res.path,
+        recursive: true,
+        excludeRules
+      })
+      if (p) setPreview(p)
+    }
+  }
+
+  const runPreview = async () => {
+    if (!rootPath.trim()) return
+    const p = await invoke<PreviewScanResult>(IPC_CHANNELS.SOURCE_PREVIEW_SCAN, {
+      rootPath: rootPath.trim(),
+      recursive: true,
+      excludeRules
+    })
+    if (p) setPreview(p)
+  }
+
+  const startScan = async () => {
+    if (!rootPath.trim() || !name.trim()) return toast('请选择或填写本地文件夹路径与资料源名称')
+    if (tier === 'project' && !projectId) return toast('请先新建一个项目空间，再挂载项目客户层目录')
+    setScanning(true)
+
+    let resolvedProductId: string | null = tier === 'product' ? productId || null : null
+    if (tier === 'product' && creatingProduct) {
+      if (!newProductName.trim()) {
+        setScanning(false)
+        return toast('请输入要关联的新标准产品线名称')
+      }
+      const createdProd = await invoke<Product>(IPC_CHANNELS.PRODUCT_CREATE, {
+        name: newProductName.trim(),
+        currentVersion: 'V1.0',
+        description: ''
+      })
+      if (!createdProd) {
+        setScanning(false)
+        return
+      }
+      resolvedProductId = createdProd.id
+    }
+
+    const res = await invoke<{
+      source: { id: string }
+      report: { totalScanned: number; keyFilesCount: number; noiseFilesCount: number }
+    }>(IPC_CHANNELS.SOURCE_CREATE, {
+      name: name.trim(),
+      rootPath: rootPath.trim(),
+      tier,
+      projectId: tier === 'project' ? projectId : null,
+      productId: resolvedProductId,
+      recursive: true,
+      watchMode,
+      excludeRules,
+      extractMode: 'catalog_only'
+    })
+    setScanning(false)
+    if (res) {
+      await bootstrap()
+      setKbTab('sources')
+      setPage('kb')
+      setModal({ type: 'curateSource', sourceId: res.source.id })
+      toast(
+        `目录编目完成（共 ${res.report.totalScanned} 份）：已识别 ${res.report.keyFilesCount} 份核心文档，自动过滤 ${res.report.noiseFilesCount} 份原始数据/低价值文件，请勾选整理提炼`
+      )
+    }
+  }
+
+  return (
+    <div className="modal-backdrop" onClick={closeModal}>
+      <div className="modal-box xl" onClick={(e) => e.stopPropagation()}>
+        <div className="m-head">
+          <h2>指定本地目录 · 批量扫描建库</h2>
+          <button className="btn ghost sm" onClick={closeModal}>
+            <X size={16} />
+          </button>
+        </div>
+        <div className="m-body stack">
+          <div className="notice blue">
+            直接调用 macOS / Windows 原生文件夹选择器，递归解析 Word / Excel / PDF / MD / TXT 与多语言源码，按
+            SHA-256 指纹增量提炼，<strong>绝不修改或移动用户原文件</strong>。
+          </div>
+          <div className="row gap8">
+            <label className="field flex1">
+              <span>本地文件夹路径 *</span>
+              <input
+                type="text"
+                value={rootPath}
+                onChange={(e) => setRootPath(e.target.value)}
+                onBlur={runPreview}
+                placeholder="点击右侧按钮选择本机任意目录…"
+              />
+            </label>
+            <button className="btn soft" style={{ marginTop: 19 }} onClick={pickDirectory}>
+              <FolderSearch size={14} /> 浏览本机文件夹…
+            </button>
+          </div>
+          <div className="grid3">
+            <label className="field">
+              <span>资料源名称 *</span>
+              <input type="text" value={name} onChange={(e) => setName(e.target.value)} />
+            </label>
+            <label className="field">
+              <span>知识归属层级</span>
+              <select value={tier} onChange={(e) => setTier(e.target.value as KnowledgeTier)}>
+                <option value="project">项目客户层（严格隔离）</option>
+                <option value="product">产品标准层</option>
+                <option value="personal">个人通用层</option>
+              </select>
+            </label>
+            {tier === 'project' ? (
+              <label className="field">
+                <span>关联项目</span>
+                <select value={projectId} onChange={(e) => setProjectId(e.target.value)}>
+                  {projects.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : tier === 'product' ? (
+              <div className="field">
+                <div className="between">
+                  <span>关联标准产品 *</span>
+                  {products.length > 0 && (
+                    <button
+                      type="button"
+                      className="btn ghost xs"
+                      onClick={() => {
+                        setCreatingProduct(!creatingProduct)
+                        setNewProductName('')
+                      }}
+                    >
+                      {creatingProduct ? '选择已有' : <><Plus size={11} /> 新增</>}
+                    </button>
+                  )}
+                </div>
+                {creatingProduct ? (
+                  <input
+                    type="text"
+                    value={newProductName}
+                    onChange={(e) => setNewProductName(e.target.value)}
+                    placeholder="输入新标准产品线名称"
+                  />
+                ) : (
+                  <select value={productId} onChange={(e) => setProductId(e.target.value)}>
+                    {products.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            ) : (
+              <label className="field">
+                <span>同步方式</span>
+                <select value={watchMode} onChange={(e) => setWatchMode(e.target.value as WatchMode)}>
+                  <option value="realtime">实时监听变更</option>
+                  <option value="manual">仅手动触发</option>
+                </select>
+              </label>
+            )}
+          </div>
+          <div className="grid2">
+            <label className="field">
+              <span>排除规则（.gitignore 语法）</span>
+              <input type="text" value={excludeRules} onChange={(e) => setExcludeRules(e.target.value)} />
+            </label>
+            <label className="field">
+              <span>同步策略</span>
+              <select value={watchMode} onChange={(e) => setWatchMode(e.target.value as WatchMode)}>
+                <option value="realtime">实时监听变更（chokidar 防抖）</option>
+                <option value="manual">仅手动触发</option>
+              </select>
+            </label>
+          </div>
+          {preview && (
+            <div className="card card-pad stack gap6" style={{ background: '#f9fbff' }}>
+              <strong>扫描预览：共发现 {preview.totalFiles} 份可解析文件（预估耗时 {preview.estimatedSeconds}s）</strong>
+              <div className="row wrap gap6">
+                <span className="pill">Word {preview.stats.docx}</span>
+                <span className="pill">Excel {preview.stats.xlsx}</span>
+                <span className="pill">PDF {preview.stats.pdf}</span>
+                <span className="pill">MD {preview.stats.md}</span>
+                <span className="pill">TXT {preview.stats.txt}</span>
+                <span className="pill cyan">源码 {preview.stats.code}</span>
+              </div>
+            </div>
+          )}
+        </div>
+        <div className="m-foot">
+          <button className="btn" onClick={closeModal}>
+            取消
+          </button>
+          <button className="btn solid" disabled={scanning} onClick={startScan}>
+            {scanning ? '正在编目与文档分级…' : '挂载目录并进入整理工作流 →'}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+const PromoteModal: React.FC = () => {
+  const { modal, closeModal, invoke, bootstrap, toast } = useAppStore()
+  const [preview, setPreview] = useState<PromotePreview | null>(null)
+  const [title, setTitle] = useState('')
+  const [content, setContent] = useState('')
+
+  useEffect(() => {
+    if (modal.type !== 'promote') return
+    invoke<PromotePreview>(IPC_CHANNELS.KB_PREVIEW_PROMOTE, { cardId: modal.cardId }).then((res) => {
+      if (res) {
+        setPreview(res)
+        setTitle(res.previewTitle)
+        setContent(res.previewContent)
+      }
+    })
+  }, [modal])
+
+  if (modal.type !== 'promote' || !preview) return null
+
+  const confirm = async () => {
+    await invoke(IPC_CHANNELS.KB_CONFIRM_PROMOTE, {
+      sourceCardId: preview.sourceCard.id,
+      title,
+      content
+    })
+    await bootstrap()
+    closeModal()
+    toast('已通过脱敏复核，成功沉淀至「个人通用层」跨项目复用')
+  }
+
+  return (
+    <div className="modal-backdrop" onClick={closeModal}>
+      <div className="modal-box xl" onClick={(e) => e.stopPropagation()}>
+        <div className="m-head">
+          <h2>脱敏晋升至个人通用层 · 人工确认</h2>
+          <button className="btn ghost sm" onClick={closeModal}>
+            <X size={16} />
+          </button>
+        </div>
+        <div className="m-body stack">
+          <div className="notice blue">
+            系统已自动扫描并标注客户名、人名、联系方式与金额等敏感实体（共命中 {preview.entities.length}{' '}
+            处），请复核修改后确认入库；原项目层卡片保持不变。
+          </div>
+          {preview.entities.length > 0 && (
+            <div className="row wrap gap8">
+              {preview.entities.map((e, i) => (
+                <span key={i} className="pill">
+                  <span className="hl-old">{e.original}</span> → <span className="hl-new">{e.suggested}</span>
+                </span>
+              ))}
+            </div>
+          )}
+          <div className="grid2">
+            <div className="card card-pad stack gap6" style={{ background: '#fafafa' }}>
+              <span className="subtle">原项目客户层卡片（仅当前项目可见）</span>
+              <strong>{preview.sourceCard.title}</strong>
+              <p style={{ lineHeight: 1.65 }}>{preview.sourceCard.content}</p>
+            </div>
+            <div className="card card-pad stack gap8">
+              <span className="pill purple" style={{ alignSelf: 'flex-start' }}>
+                <Shield size={11} /> 脱敏后个人通用层预览（可手工微调）
+              </span>
+              <label className="field">
+                <span>脱敏标题</span>
+                <input type="text" value={title} onChange={(e) => setTitle(e.target.value)} />
+              </label>
+              <label className="field">
+                <span>脱敏正文</span>
+                <textarea rows={5} value={content} onChange={(e) => setContent(e.target.value)} />
+              </label>
+            </div>
+          </div>
+        </div>
+        <div className="m-foot">
+          <button className="btn" onClick={closeModal}>
+            取消
+          </button>
+          <button className="btn solid" onClick={confirm}>
+            <Check size={14} /> 确认无敏感信息并入个人通用层
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+const ExportDeliverableModal: React.FC = () => {
+  const { modal, deliverables, closeModal, invoke, toast } = useAppStore()
+  if (modal.type !== 'export') return null
+  const d = deliverables.find((x) => x.id === modal.deliverableId)
+  if (!d) return null
+
+  const defaultFmt: ExportFormat =
+    d.mode === 'ppt' ? 'pptx' : d.mode === 'table' ? 'xlsx' : d.mode === 'proto' ? 'html' : 'docx'
+  const [format, setFormat] = useState<ExportFormat>(defaultFmt)
+  const [includeRefs, setIncludeRefs] = useState(true)
+  const [includeMeta, setIncludeMeta] = useState(true)
+  const [exporting, setExporting] = useState(false)
+
+  const doExport = async () => {
+    setExporting(true)
+    const res = await invoke<{ filePath?: string; suggestedFileName: string }>(
+      IPC_CHANNELS.EXPORT_DELIVERABLE,
+      { id: d.id, format, includeRefs, includeMeta }
+    )
+    setExporting(false)
+    if (res?.filePath) {
+      closeModal()
+      toast(`已导出 ${format.toUpperCase()}：${res.suggestedFileName}`)
+      await invoke(IPC_CHANNELS.APP_OPEN_EXTERNAL_PATH, { filePath: res.filePath })
+    }
+  }
+
+  return (
+    <div className="modal-backdrop" onClick={closeModal}>
+      <div className="modal-box" onClick={(e) => e.stopPropagation()}>
+        <div className="m-head">
+          <h2>全本地多格式导出 · {d.title}</h2>
+          <button className="btn ghost sm" onClick={closeModal}>
+            <X size={16} />
+          </button>
+        </div>
+        <div className="m-body stack">
+          <div className="notice">
+            零外置依赖全本地导出：支持 <strong>.docx / .xlsx（含真公式）/ .pdf（Chromium 高清中文）/ .pptx（原生可编辑）/ .html / .md / .txt</strong>。
+          </div>
+          <label className="field">
+            <span>导出格式</span>
+            <select value={format} onChange={(e) => setFormat(e.target.value as ExportFormat)}>
+              {d.mode === 'ppt' && <option value="pptx">原生可编辑 PPTX (.pptx · ppt-master DrawingML)</option>}
+              {d.mode === 'ppt' && <option value="svg">当前页 16:9 矢量 SVG (.svg)</option>}
+              <option value="docx">Word 文档 (.docx)</option>
+              <option value="xlsx">Excel 表格 (.xlsx · 工作量含真实公式)</option>
+              <option value="pdf">高清中文 PDF (.pdf)</option>
+              {d.mode === 'proto' && <option value="html">独立可交互 HTML 原型 (.html)</option>}
+              <option value="md">Markdown (.md)</option>
+              <option value="txt">纯文本 (.txt)</option>
+            </select>
+          </label>
+          <div className="row wrap gap14" style={{ fontSize: 12.5 }}>
+            <label className="row gap4">
+              <input type="checkbox" checked={includeRefs} onChange={(e) => setIncludeRefs(e.target.checked)} />
+              文末附锁定引用来源清单
+            </label>
+            <label className="row gap4">
+              <input type="checkbox" checked={includeMeta} onChange={(e) => setIncludeMeta(e.target.checked)} />
+              {d.mode === 'ppt' ? '写入每页演讲者备注（Speaker Notes）' : '包含版本与生成引擎声明头'}
+            </label>
+          </div>
+        </div>
+        <div className="m-foot">
+          <button className="btn" onClick={closeModal}>
+            取消
+          </button>
+          <button className="btn solid" disabled={exporting} onClick={doExport}>
+            <Download size={14} /> {exporting ? '正在编译导出…' : '立即导出并打开目录'}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+const PlanTaskModal: React.FC = () => {
+  const { modal, planTasks, projects, closeModal, invoke, bootstrap, toast } = useAppStore()
+  if (modal.type !== 'planTask') return null
+  const existing = modal.taskId ? planTasks.find((t) => t.id === modal.taskId) : undefined
+
+  const [projectId, setProjectId] = useState(existing?.projectId || projects[0]?.id || '')
+  const [name, setName] = useState(existing?.name || '')
+  const [priority, setPriority] = useState<PlanPriority>(existing?.priority || 'P1 高')
+  const [status, setStatus] = useState<PlanStatus>(existing?.status || '未开始')
+  const [role, setRole] = useState(existing?.role || '产品/交付顾问')
+  const [startDate, setStartDate] = useState(existing?.startDate || '2027-01-02')
+  const [endDate, setEndDate] = useState(existing?.endDate || '2027-01-10')
+  const [pct, setPct] = useState(existing?.pct ?? 0)
+  const [isMilestone, setIsMilestone] = useState(existing?.isMilestone ?? false)
+  const [note, setNote] = useState(existing?.note || '')
+
+  const save = async () => {
+    if (!name.trim()) return toast('请填写任务名称')
+    await invoke(IPC_CHANNELS.PLAN_UPSERT_TASK, {
+      id: existing?.id,
+      projectId,
+      name: name.trim(),
+      priority,
+      status,
+      role,
+      startDate,
+      endDate,
+      pct,
+      isMilestone,
+      note
+    })
+    await bootstrap()
+    closeModal()
+    toast(existing ? '计划任务已更新' : '已新增计划任务')
+  }
+
+  const remove = async () => {
+    if (!existing) return
+    await invoke(IPC_CHANNELS.PLAN_DELETE_TASK, { id: existing.id })
+    await bootstrap()
+    closeModal()
+    toast('已删除计划任务')
+  }
+
+  return (
+    <div className="modal-backdrop" onClick={closeModal}>
+      <div className="modal-box" onClick={(e) => e.stopPropagation()}>
+        <div className="m-head">
+          <h2>{existing ? `编辑计划任务 · ${existing.name}` : '新建项目计划任务'}</h2>
+          <button className="btn ghost sm" onClick={closeModal}>
+            <X size={16} />
+          </button>
+        </div>
+        <div className="m-body stack">
+          <div className="grid2">
+            <label className="field">
+              <span>归属项目 *</span>
+              <select value={projectId} onChange={(e) => setProjectId(e.target.value)}>
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>任务 / 里程碑名称 *</span>
+              <input type="text" value={name} onChange={(e) => setName(e.target.value)} />
+            </label>
+          </div>
+          <div className="grid3">
+            <label className="field">
+              <span>优先级</span>
+              <select value={priority} onChange={(e) => setPriority(e.target.value as PlanPriority)}>
+                {(['P0 紧急', 'P1 高', 'P2 中', 'P3 低'] as const).map((x) => (
+                  <option key={x} value={x}>
+                    {x}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>状态</span>
+              <select value={status} onChange={(e) => setStatus(e.target.value as PlanStatus)}>
+                {(['未开始', '进行中', '有风险', '已阻塞', '已完成'] as const).map((x) => (
+                  <option key={x} value={x}>
+                    {x}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>负责人 / 角色</span>
+              <input type="text" value={role} onChange={(e) => setRole(e.target.value)} />
+            </label>
+          </div>
+          <div className="grid3">
+            <label className="field">
+              <span>开始日期</span>
+              <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
+            </label>
+            <label className="field">
+              <span>结束日期</span>
+              <input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} />
+            </label>
+            <label className="field">
+              <span>完成进度 (%)</span>
+              <input type="number" min={0} max={100} value={pct} onChange={(e) => setPct(Number(e.target.value))} />
+            </label>
+          </div>
+          <label className="row gap6" style={{ fontSize: 12.5 }}>
+            <input type="checkbox" checked={isMilestone} onChange={(e) => setIsMilestone(e.target.checked)} />
+            标记为关键里程碑（甘特图显示 ◆ 菱形标记）
+          </label>
+          <label className="field">
+            <span>备注 / 风险说明</span>
+            <textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)} />
+          </label>
+        </div>
+        <div className="m-foot">
+          {existing && (
+            <button className="btn danger" style={{ marginRight: 'auto' }} onClick={remove}>
+              删除任务
+            </button>
+          )}
+          <button className="btn" onClick={closeModal}>
+            取消
+          </button>
+          <button className="btn solid" onClick={save}>
+            {existing ? '保存修改' : '创建任务'}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+const PlanExportModal: React.FC = () => {
+  const { closeModal, invoke, toast } = useAppStore()
+  const [format, setFormat] = useState<ExportFormat>('xlsx')
+
+  const doExport = async () => {
+    const res = await invoke<{ filePath?: string; suggestedFileName: string }>(
+      IPC_CHANNELS.EXPORT_PLAN_TASKS,
+      { format, landscape: true }
+    )
+    if (res?.filePath) {
+      closeModal()
+      toast(`已导出项目计划：${res.suggestedFileName}`)
+      await invoke(IPC_CHANNELS.APP_OPEN_EXTERNAL_PATH, { filePath: res.filePath })
+    }
+  }
+
+  return (
+    <div className="modal-backdrop" onClick={closeModal}>
+      <div className="modal-box" onClick={(e) => e.stopPropagation()}>
+        <div className="m-head">
+          <h2>导出项目计划排期</h2>
+          <button className="btn ghost sm" onClick={closeModal}>
+            <X size={16} />
+          </button>
+        </div>
+        <div className="m-body stack">
+          <label className="field">
+            <span>选择导出格式</span>
+            <select value={format} onChange={(e) => setFormat(e.target.value as ExportFormat)}>
+              <option value="xlsx">Excel 计划表 (.xlsx)</option>
+              <option value="docx">Word 计划说明 (.docx)</option>
+              <option value="pdf">PDF 排期表 (.pdf)</option>
+              <option value="md">Markdown (.md)</option>
+              <option value="txt">纯文本 (.txt)</option>
+            </select>
+          </label>
+        </div>
+        <div className="m-foot">
+          <button className="btn" onClick={closeModal}>
+            取消
+          </button>
+          <button className="btn solid" onClick={doExport}>
+            <Download size={14} /> 导出并打开目录
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+const NewTodoModal: React.FC = () => {
+  const { projects, closeModal, invoke, bootstrap, toast } = useAppStore()
+  const [title, setTitle] = useState('')
+  const [projectId, setProjectId] = useState(projects[0]?.id || '')
+  const [dueDate, setDueDate] = useState('2027-01-03')
+
+  const save = async () => {
+    if (!title.trim()) return toast('请填写待办标题')
+    await invoke(IPC_CHANNELS.TODO_CREATE, {
+      projectId: projectId || null,
+      title: title.trim(),
+      dueDate,
+      sourceType: 'manual'
+    })
+    await bootstrap()
+    closeModal()
+    toast('已新增待办事项')
+  }
+
+  return (
+    <div className="modal-backdrop" onClick={closeModal}>
+      <div className="modal-box" onClick={(e) => e.stopPropagation()}>
+        <div className="m-head">
+          <h2>新建待办事项</h2>
+          <button className="btn ghost sm" onClick={closeModal}>
+            <X size={16} />
+          </button>
+        </div>
+        <div className="m-body stack">
+          <label className="field">
+            <span>事项名称 *</span>
+            <input type="text" value={title} onChange={(e) => setTitle(e.target.value)} />
+          </label>
+          <div className="grid2">
+            <label className="field">
+              <span>归属项目</span>
+              <select value={projectId} onChange={(e) => setProjectId(e.target.value)}>
+                <option value="">通用</option>
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>截止日期</span>
+              <input type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
+            </label>
+          </div>
+        </div>
+        <div className="m-foot">
+          <button className="btn" onClick={closeModal}>
+            取消
+          </button>
+          <button className="btn solid" onClick={save}>
+            创建待办
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+const WeeklyReportModal: React.FC = () => {
+  const { modal, closeModal, invoke, toast } = useAppStore()
+  const [markdown, setMarkdown] = useState('')
+
+  useEffect(() => {
+    if (modal.type !== 'weeklyReport') return
+    invoke<{ markdown: string }>(IPC_CHANNELS.PLAN_GENERATE_WEEKLY_REPORT, {
+      projectId: modal.projectId
+    }).then((res) => {
+      if (res) setMarkdown(res.markdown)
+    })
+  }, [modal])
+
+  if (modal.type !== 'weeklyReport') return null
+
+  return (
+    <div className="modal-backdrop" onClick={closeModal}>
+      <div className="modal-box xl" onClick={(e) => e.stopPropagation()}>
+        <div className="m-head">
+          <h2>一键聚合项目周报</h2>
+          <button className="btn ghost sm" onClick={closeModal}>
+            <X size={16} />
+          </button>
+        </div>
+        <div className="m-body stack">
+          <textarea rows={16} value={markdown} onChange={(e) => setMarkdown(e.target.value)} />
+        </div>
+        <div className="m-foot">
+          <button
+            className="btn soft"
+            onClick={() => {
+              navigator.clipboard?.writeText(markdown)
+              toast('周报 Markdown 已复制到剪贴板')
+            }}
+          >
+            复制周报文本
+          </button>
+          <button className="btn solid" onClick={closeModal}>
+            完成
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}

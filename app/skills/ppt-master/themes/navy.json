@@ -1,0 +1,13 @@
+{
+  "id": "navy",
+  "name": "商务深蓝 (Navy)",
+  "bg": "#0c1e3a",
+  "bg2": "#163460",
+  "card": "#ffffff",
+  "soft": "#f0f5ff",
+  "accent": "#2563eb",
+  "accent2": "#0ea5e9",
+  "ink": "#0f172a",
+  "muted": "#475569",
+  "fontFace": "Microsoft YaHei"
+}
