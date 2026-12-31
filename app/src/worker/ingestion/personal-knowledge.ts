@@ -20,7 +20,7 @@ function sourceCard(repos: Repositories, id: string) {
 // Never surface provider response bodies, stderr, customer data or credentials in the dialog.
 function extractionError(error: unknown, signal: AbortSignal, timeoutMs: number): Error {
   if (signal.aborted || /TimeoutError|AbortError/.test((error as Error)?.name)) {
-    return new Error(`模型在 ${timeoutMs / 1000} 秒内未完成抽取，请稍后重试或更换本次抽取模型。`)
+    return new Error(`模型在 ${Math.round(timeoutMs / 1000)} 秒内未完成抽取，请稍后重试或更换本次抽取模型。`)
   }
   if (error instanceof CodexCliError) return error
   const message = error instanceof Error ? error.message : ''
@@ -52,9 +52,14 @@ export async function extractPersonalKnowledge(
   }
   const provider = gateway.resolveProviderForTask('extract', providerId)
   const configured = provider.config.timeoutMs
-  const timeoutMs = provider.type === 'codex'
-    ? (configured && Number.isSafeInteger(configured) && configured > 0 ? Math.min(configured, 2_147_483_647) : 180_000)
-    : 60_000
+  const defaultTimeoutMs =
+    provider.type === 'codex' || provider.type === 'ccr' || provider.type === 'ollama'
+      ? 180_000
+      : 120_000
+  const timeoutMs =
+    configured && Number.isSafeInteger(configured) && configured > 0
+      ? Math.min(configured, 2_147_483_647)
+      : defaultTimeoutMs
   const signal = AbortSignal.timeout(timeoutMs)
   const result = await gateway.completeText({
     providerIdOverride: providerId,

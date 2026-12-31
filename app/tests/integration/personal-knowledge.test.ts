@@ -120,17 +120,25 @@ it('distinguishes timeout, empty response, authentication, and rate limiting', a
     .mockRejectedValueOnce(new Error('HTTP 401'))
     .mockRejectedValueOnce(new Error('HTTP 429'))
   const extract = () => service.handleRpc(IPC.KB_EXTRACT_PERSONAL, { cardIds: [a.id] })
-  for (const reason of ['60 秒','未返回内容','认证失败','请求受限']) {
+  for (const reason of ['180 秒','未返回内容','认证失败','请求受限']) {
     await expect(extract()).rejects.toThrow(reason)
   }
 })
 
-it('uses the Codex timeout for either a task override or the configured extraction route', async () => {
+it('uses the configured provider timeout for CCR, Codex, and Cloud across override or extract route', async () => {
   const { a } = setup()
   vi.spyOn(service.gateway, 'completeText').mockRejectedValue(new DOMException('Timeout', 'TimeoutError'))
   const extract = (providerId?: string) => service.handleRpc(IPC.KB_EXTRACT_PERSONAL, { cardIds: [a.id], providerId })
+  await expect(extract('ccr')).rejects.toThrow('180 秒')
   await expect(extract('codex')).rejects.toThrow('180 秒')
+  await expect(extract('cloud_ds')).rejects.toThrow('120 秒')
   service.repos.settings.setTaskRoute('extract', 'codex')
   await expect(extract()).rejects.toThrow('180 秒')
-  await expect(extract('ccr')).rejects.toThrow('60 秒')
+  const ccr = service.repos.settings.getProvider('ccr')!
+  service.repos.settings.upsertProvider({
+    id: ccr.id, name: ccr.name, type: ccr.type,
+    config: { ...ccr.config, timeoutMs: 90_000 },
+    isDefault: ccr.isDefault, maskEnabled: ccr.maskEnabled, status: ccr.status
+  })
+  await expect(extract('ccr')).rejects.toThrow('90 秒')
 })
