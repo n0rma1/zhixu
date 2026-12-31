@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { Check, Download, FolderSearch, Plus, Search, Shield, X } from 'lucide-react'
+import { baseUrl, canReuseKey, cloudConfigIssue, cloudProtocols, isCloudProtocol } from '@shared/cloud-model'
 import { IPC_CHANNELS } from '@shared/ipc/channels'
 import type {
   ExportFormat,
@@ -42,7 +43,7 @@ export const ModalsRoot: React.FC = () => {
   }
   if (modal.type === 'search') return <GlobalSearchModal />
   if (modal.type === 'quickModel') return <QuickModelModal />
-  if (modal.type === 'addProvider') return <AddProviderModal />
+  if (modal.type === 'addProvider') return <ProviderModal key={modal.providerId} providerId={modal.providerId} />
   if (modal.type === 'newProject') return <NewProjectModal />
   if (modal.type === 'folderScan') return <FolderScanModal />
   if (modal.type === 'organize') return <OrganizeDialog />
@@ -203,97 +204,124 @@ const QuickModelModal: React.FC = () => {
   )
 }
 
-const AddProviderModal: React.FC = () => {
-  const { closeModal, invoke, bootstrap, toast } = useAppStore()
-  const [name, setName] = useState('')
-  const [type, setType] = useState<ProviderType>('openai')
-  const [claudePath, setClaudePath] = useState('')
-  const isClaude = type === 'ccr'
-  const [endpoint, setEndpoint] = useState('https://api.openai.com/v1')
-  const [model, setModel] = useState('gpt-4o')
+const ProviderModal: React.FC<{ providerId?: string }> = ({ providerId }) => {
+  const { providers, closeModal, invoke, bootstrap, toast } = useAppStore()
+  const existing = providers.find(p => p.id === providerId)
+  const [name, setName] = useState(existing?.name || '')
+  const [type, setType] = useState<ProviderType>(existing?.type || 'openai')
+  const [binPath, setBinPath] = useState('')
+  const [endpoint, setEndpoint] = useState(existing?.config.endpoint || '')
+  const [model, setModel] = useState(existing?.config.model || '')
   const [apiKey, setApiKey] = useState('')
-  const [maskEnabled, setMaskEnabled] = useState(true)
+  const [maskEnabled, setMaskEnabled] = useState(existing?.maskEnabled ?? true)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const cloud = isCloudProtocol(type)
+  const cli = type === 'ccr' || type === 'codex'
+  const reuse = canReuseKey(existing, type, endpoint)
+  const example = !existing && type === 'openai' && !endpoint && !model && !apiKey
 
   const submit = async () => {
-    if (!name.trim()) return toast('请填写模型显示名称')
+    if (saving) return
+    if (!name.trim()) return setError('请填写模型显示名称')
+    if (type === 'ollama' && (!endpoint.trim() || !model.trim())) return setError('请填写 Ollama 地址和模型 ID')
+    if (cloud) {
+      const issue = cloudConfigIssue(baseUrl(endpoint), model)
+      if (issue) return setError(issue)
+      if (!apiKey.trim() && !reuse) return setError('请填写 API Key')
+    }
+    setSaving(true)
     const saved = await invoke(IPC_CHANNELS.MODEL_UPSERT_PROVIDER, {
-      name: name.trim(),
-      type,
-      config: isClaude ? { binPath: claudePath.trim() } : { endpoint, model, desc: `自定义 ${type.toUpperCase()} 模型配置` },
-      apiKey: isClaude ? undefined : apiKey.trim() || undefined,
-      maskEnabled: isClaude ? false : maskEnabled
+      id: providerId, name: name.trim(), type,
+      config: cli ? { binPath: binPath.trim() } : { endpoint: baseUrl(endpoint), model: model.trim() },
+      apiKey: cloud ? apiKey.trim() || undefined : undefined,
+      maskEnabled: cloud && maskEnabled
     })
-    if (!saved) return
+    if (!saved) {
+      setSaving(false)
+      return
+    }
     await bootstrap()
     closeModal()
-    toast(`已新增模型提供方「${name}」`)
+    toast(`已${existing ? '更新' : '新增'}模型「${name.trim()}」`)
   }
 
   return (
-    <div className="modal-backdrop" onClick={closeModal}>
-      <div className="modal-box" onClick={(e) => e.stopPropagation()}>
+    <div className="modal-backdrop" onClick={() => !saving && closeModal()}>
+      <form className="modal-box" onClick={e => e.stopPropagation()}
+        onSubmit={e => { e.preventDefault(); void submit() }} onChange={() => setError('')}>
         <div className="m-head">
-          <h2>新增模型提供方（Provider）</h2>
-          <button className="btn ghost sm" onClick={closeModal}>
-            <X size={16} />
-          </button>
+          <h2>{existing ? '编辑模型' : '新增模型'}</h2>
+          <button type="button" className="btn ghost sm" disabled={saving} onClick={closeModal}><X size={16} /></button>
         </div>
         <div className="m-body stack">
           <div className="grid2">
             <label className="field">
               <span>显示名称 *</span>
-              <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="如：通义千问 / Claude 3.7" />
+              <input type="text" value={name} onChange={e => setName(e.target.value)} maxLength={120} placeholder="如：我的推理模型" />
             </label>
             <label className="field">
               <span>协议类型</span>
-              <select value={type} onChange={(e) => setType(e.target.value as ProviderType)}>
-                <option value="openai">OpenAI 兼容 API</option>
-                <option value="anthropic">Anthropic 兼容 API</option>
-                <option value="gemini">Google Gemini API</option>
-                <option value="ollama">本地 Ollama</option>
-                <option value="ccr">本地 Claude Code CLI</option>
-                <option value="codex">本地 Codex CLI</option>
+              <select value={type} onChange={e => {
+                setType(e.target.value as ProviderType)
+                setApiKey('')
+                setBinPath('')
+                setEndpoint('')
+                setModel('')
+              }}>
+                {Object.entries(cloudProtocols).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+                {!existing && <>
+                  <option value="ollama">本地 Ollama</option>
+                  <option value="ccr">本地 Claude Code CLI</option>
+                  <option value="codex">本地 Codex CLI</option>
+                </>}
               </select>
             </label>
           </div>
-          {isClaude ? (
+          {cli ? (
             <label className="field">
-              <span>Claude Code 可执行路径（留空自动探测）</span>
-              <input type="text" value={claudePath} onChange={(e) => setClaudePath(e.target.value)}
-                placeholder="填写 claude 可执行文件的绝对路径" />
+              <span>{type === 'ccr' ? 'Claude Code' : 'Codex'} 可执行路径（留空自动探测）</span>
+              <input type="text" value={binPath} onChange={e => setBinPath(e.target.value)} placeholder="可执行文件的绝对路径" />
             </label>
-          ) : (
-            <>
-              <div className="grid2">
-                <label className="field">
-                  <span>Base URL / 可执行路径</span>
-                  <input type="text" value={endpoint} onChange={(e) => setEndpoint(e.target.value)} />
-                </label>
-                <label className="field">
-                  <span>模型 ID</span>
-                  <input type="text" value={model} onChange={(e) => setModel(e.target.value)} />
-                </label>
-              </div>
+          ) : <>
+            {cloud && <div className="between wrap gap6">
+              <span className="subtle">请使用服务商提供的接口地址和模型 ID。</span>
+              {example && <button type="button" className="btn soft xs" onClick={() => {
+                if (!name) setName('DeepSeek V3')
+                setEndpoint('https://api.deepseek.com/v1')
+                setModel('deepseek-chat')
+                setError('')
+              }}>填入 DeepSeek 示例</button>}
+            </div>}
+            <label className="field">
+              <span>API Base URL *</span>
+              <input type="text" value={endpoint} onChange={e => setEndpoint(e.target.value)}
+                placeholder={type === 'openai' ? 'https://api.example.com/v1' : type === 'ollama' ? 'http://127.0.0.1:11434' : 'https://api.example.com'} />
+            </label>
+            <label className="field">
+              <span>模型 ID *</span>
+              <input type="text" value={model} onChange={e => setModel(e.target.value)} placeholder="服务商提供的模型标识" />
+            </label>
+            {cloud && <>
               <label className="field">
-                <span>API Key（经系统密钥链加密存储，绝不明文落盘）</span>
-                <input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="sk-..." />
+                <span>API Key {reuse ? '（已保存，留空沿用）' : '*'}</span>
+                <input type="password" autoComplete="new-password" value={apiKey} onChange={e => setApiKey(e.target.value)}
+                  placeholder={reuse ? '填写新密钥可替换原密钥' : '仅保存在本机，加密存储'} />
+                {existing?.hasApiKey && !reuse && <span className="subtle">协议或地址已变更，请重新填写密钥。</span>}
               </label>
-              <label className="row gap6" style={{ fontSize: 12.5 }}>
-                <input type="checkbox" checked={maskEnabled} onChange={(e) => setMaskEnabled(e.target.checked)} />
+              <label className="row gap6">
+                <input type="checkbox" checked={maskEnabled} onChange={e => setMaskEnabled(e.target.checked)} />
                 启用云端发送前自动脱敏与流式还原
               </label>
-            </>
-          )}
+            </>}
+          </>}
+          {error && <div className="notice amber" role="alert">{error}</div>}
         </div>
         <div className="m-foot">
-          <button className="btn" onClick={closeModal}>
-            取消
-          </button>
-          <button className="btn solid" onClick={submit}>
-            保存提供方
-          </button>
+          <button type="button" className="btn" disabled={saving} onClick={closeModal}>取消</button>
+          <button type="submit" className="btn solid" disabled={saving}>{saving ? '保存中…' : '保存模型'}</button>
         </div>
-      </div>
+      </form>
     </div>
   )
 }

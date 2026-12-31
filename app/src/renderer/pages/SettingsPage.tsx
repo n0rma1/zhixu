@@ -1,5 +1,6 @@
 import React, { useState } from 'react'
 import { Archive, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { cloudProtocols, isCloudProtocol } from '@shared/cloud-model'
 import { IPC_CHANNELS } from '@shared/ipc/channels'
 import type { BootstrapPayload, ModelProvider, PptThemeId, TaskRouteType } from '@shared/types/domain'
 import { useAppStore } from '../stores/appStore'
@@ -125,7 +126,7 @@ export const SettingsPage: React.FC<{ embedded?: boolean }> = ({ embedded = fals
         <div className="card card-pad stack">
           <div className="between">
             <h3>1. 模型提供方配置（Provider）</h3>
-            <span className="subtle">API Key 经 macOS Keychain / Windows DPAPI 加密存储，绝不明文落盘</span>
+            <span className="subtle">通过「新增模型」接入自己的 API，密钥在本机加密存储。</span>
           </div>
           <div className="grid2">
             {providers.map((p) => (
@@ -155,7 +156,7 @@ export const SettingsPage: React.FC<{ embedded?: boolean }> = ({ embedded = fals
                   )}
                 </div>
                 <p className="subtle" style={{ lineHeight: 1.5 }}>
-                  {p.config.desc || ''}
+                  {isCloudProtocol(p.type) ? cloudProtocols[p.type] : p.config.desc || ''}
                 </p>
 
                 {p.type === 'ccr' ? (
@@ -202,6 +203,22 @@ export const SettingsPage: React.FC<{ embedded?: boolean }> = ({ embedded = fals
                       />
                     </label>
                   </div>
+                ) : isCloudProtocol(p.type) ? (
+                  <div className="sub-panel stack gap8">
+                    <div className="between wrap gap6">
+                      <strong style={{ overflowWrap: 'anywhere' }}>{p.config.model || '待填写模型 ID'}</strong>
+                      <button className="btn soft xs" disabled={!!testingId} onClick={() => {
+                        setTestResults(prev => {
+                          const next = { ...prev }
+                          delete next[p.id]
+                          return next
+                        })
+                        setModal({ type: 'addProvider', providerId: p.id })
+                      }}>编辑模型与密钥</button>
+                    </div>
+                    <span className="subtle" style={{ overflowWrap: 'anywhere' }}>{p.config.endpoint || '待填写 API Base URL'}</span>
+                    {!p.hasApiKey && <span className="subtle">尚未配置 API Key</span>}
+                  </div>
                 ) : (
                   <div className="grid2">
                     <label className="field">
@@ -223,12 +240,12 @@ export const SettingsPage: React.FC<{ embedded?: boolean }> = ({ embedded = fals
                   </div>
                 )}
 
-                {(p.type === 'codex' || p.type === 'ccr') && <span className="subtle">
+                {(p.type !== 'ollama') && <span className="subtle">
                   测试将发送一条固定测试指令并反馈实际执行通道（不附带知识卡片，可能消耗少量模型额度）。
                 </span>}
                 <div className="between">
                   <span className="subtle">
-                    {p.type === 'ccr' ? '本机 CLI 直连' : p.maskEnabled
+                    {p.type === 'ccr' ? '本机 CLI 直连' : p.maskEnabled && settings.desensitize.enabledForCloud
                       ? '已启用云端流式脱敏还原'
                       : p.type === 'codex' || p.type === 'ollama'
                         ? '本机进程 / 回环直连'
@@ -240,7 +257,7 @@ export const SettingsPage: React.FC<{ embedded?: boolean }> = ({ embedded = fals
                     disabled={!!testingId}
                     onClick={() => testProvider(p.id)}
                   >
-                    <RefreshCw size={12} /> {testingId === p.id ? '检测中…' : (p.type === 'codex' || p.type === 'ccr') ? '测试实际调用' : '测试连通性'}
+                    <RefreshCw size={12} /> {testingId === p.id ? '检测中…' : (p.type !== 'ollama') ? '测试实际调用' : '测试连通性'}
                   </button>
                 </div>
                 {testResults[p.id] && (

@@ -59,7 +59,7 @@ export function PersonalKnowledgeModal() {
   const routeId = taskRoutes.find((route) => route.taskType === 'extract')?.providerId
   const defaultModel = providers.find((p) => p.id === routeId) || providers.find((p) => p.isDefault) || providers[0]
   const model = job.providerId ? providers.find((p) => p.id === job.providerId) : defaultModel
-  const supportsLiveTest = model?.type === 'codex' || model?.type === 'ccr'
+  const supportsLiveTest = !!model && model.type !== 'ollama'
   const testModel = async () => {
     if (!model || !supportsLiveTest) return
     setTesting(true)

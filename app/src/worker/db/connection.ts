@@ -1,3 +1,4 @@
+import { RETIRE_CLOUD_EXAMPLE_SQL } from './migrations/007_retire_cloud_example'
 import { CARD_SOURCES_SQL } from './migrations/006_card_sources'
 import fs from 'fs'
 import path from 'path'
@@ -122,5 +123,8 @@ export function runMigrations(db: Database.Database): void {
   db.transaction(() => db.exec(LIBRARY_SQL))()
   db.transaction(() => {
     if (!db.prepare('SELECT 1 FROM schema_migrations WHERE version = 6').get()) db.exec(CARD_SOURCES_SQL)
+  })()
+  db.transaction(() => {
+    if (!db.prepare('SELECT 1 FROM schema_migrations WHERE version = 7').get()) db.exec(RETIRE_CLOUD_EXAMPLE_SQL)
   })()
 }

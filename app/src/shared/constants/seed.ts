@@ -69,21 +69,6 @@ export const DEFAULT_PROVIDERS: DefaultProviderSeed[] = [
     }
   },
   {
-    id: 'cloud_ds',
-    name: 'DeepSeek-V3（云端 OpenAI 兼容）',
-    type: 'openai',
-    isDefault: false,
-    maskEnabled: true,
-    status: 'configured',
-    config: {
-      endpoint: 'https://api.deepseek.com/v1',
-      model: 'deepseek-chat',
-      timeoutMs: 120000,
-      maxConcurrency: 4,
-      desc: '云端配置示例：API Key 存入系统密钥链，发送前自动经脱敏网关替换敏感实体。'
-    }
-  },
-  {
     id: 'local_ollama',
     name: '本机 Ollama（纯离线备选）',
     type: 'ollama',
@@ -106,6 +91,6 @@ export const DEFAULT_TASK_ROUTES: Array<{ taskType: string; providerId: string }
   { taskType: 'draft', providerId: 'ccr' },
   { taskType: 'code', providerId: 'codex' },
   { taskType: 'qa', providerId: 'ccr' },
-  { taskType: 'template', providerId: 'cloud_ds' },
+  { taskType: 'template', providerId: 'ccr' },
   { taskType: 'embedding', providerId: 'local_ollama' }
 ]

@@ -1215,7 +1215,6 @@
       providers: [
         { id: 'prov-ccr', name: '本地 Claude Code CLI', type: 'ccr', isDefault: true, maskEnabled: false, hasApiKey: false, config: { binPath: '', desc: '直接运行 claude -p，使用本机 Claude Code 的登录与模型配置。' } },
         { id: 'prov-codex', name: '本地 Codex CLI（只读沙箱）', type: 'codex', isDefault: false, maskEnabled: false, hasApiKey: false, config: { binPath: '/usr/local/bin/codex', args: 'exec --json --ephemeral --sandbox read-only -', desc: '适合代码仓库深度解析、详细设计对齐源码与技术排查' } },
-        { id: 'prov-cloud', name: '云端强模型 API（OpenAI 兼容）', type: 'openai', isDefault: false, maskEnabled: true, hasApiKey: true, config: { endpoint: 'https://api.openai.com/v1', model: 'gpt-4o', desc: '支持云端发送前自动脱敏与流式占位符还原' } }
       ],
       taskRoutes: {
         extract: 'prov-ccr',
@@ -3092,17 +3091,17 @@
           <!-- 1. Providers -->
           <div class="card">
             <div class="card-hd">
-              <div><h2>1. 模型提供方配置（Provider）</h2><div class="sub">默认调用本地 Claude Code CLI，内置一键切换 Codex 只读沙箱或配置任意云端 API（API Key 加密存系统密钥链）</div></div>
+              <div><h2>1. 模型提供方配置（Provider）</h2><div class="sub">通过「新增模型」接入自己的 API，密钥在本机加密存储。</div></div>
               <button class="btn-primary btn-sm" id="btnAddProv2">+ 新增模型</button>
             </div>
             <div class="grid-3">
               ${STATE.providers.map(p => `
                 <div class="sub-panel" style="${p.isDefault ? 'border-color:var(--brand);background:var(--brand-soft);' : ''}">
                   <div class="between">
-                    <div class="row"><span class="status-dot ${p.type === 'codex' ? 'purple' : p.type === 'openai' ? 'amber' : ''}"></span><b>${p.name}</b></div>
+                    <div class="row"><span class="status-dot ${p.type === 'codex' ? 'purple' : p.type === 'openai' ? 'amber' : ''}"></span><b>${libEscape(p.name)}</b></div>
                     ${p.isDefault ? '<span class="badge brand">当前默认</span>' : `<button class="btn-ghost btn-xs" data-set-def-prov="${p.id}">设为默认</button>`}
                   </div>
-                  <div class="ct-sub">${p.config.desc || ''}</div>
+                  <div class="ct-sub">${libEscape(p.config.desc)}</div>
                   ${p.type === 'ccr' ? `
                     <label class="field"><span>Claude Code 可执行路径（留空自动探测）</span>
                       <input class="inp sm" value="${libEscape(p.config.binPath || '')}" placeholder="/usr/local/bin/claude" data-prov-cfg="${p.id}:binPath" />
@@ -3111,13 +3110,16 @@
                   ` : p.type === 'codex' ? `
                     <label class="field"><span>Codex 路径</span><input class="inp sm" value="${p.config.binPath}" data-prov-cfg="${p.id}:binPath" /></label>
                     <label class="field"><span>参数（强制只读沙箱）</span><input class="inp sm" value="${p.config.args}" data-prov-cfg="${p.id}:args" /></label>
+                  ` : ['openai','anthropic','gemini'].includes(p.type) ? `
+                    <strong>${libEscape(p.config.model)}</strong><span class="ct-sub">${libEscape(p.config.endpoint)}</span>
+                    <button class="btn-ghost btn-xs" data-edit-prov="${p.id}">编辑模型与密钥</button>
                   ` : `
-                    <label class="field"><span>Base URL</span><input class="inp sm" value="${p.config.endpoint}" data-prov-cfg="${p.id}:endpoint" /></label>
-                    <label class="field"><span>Model ID</span><input class="inp sm" value="${p.config.model || ''}" data-prov-cfg="${p.id}:model" /></label>
+                    <label class="field"><span>Base URL</span><input class="inp sm" value="${libEscape(p.config.endpoint)}" data-prov-cfg="${p.id}:endpoint" /></label>
+                    <label class="field"><span>Model ID</span><input class="inp sm" value="${libEscape(p.config.model)}" data-prov-cfg="${p.id}:model" /></label>
                   `}
                   <div class="between" style="padding-top:4px;">
-                    <span class="ct-sub">${(p.type === 'codex' || p.type === 'ccr') ? '发送固定指令并反馈实际通道，不附带卡片，可能消耗少量额度。' : p.maskEnabled ? '已开云端脱敏' : '本机直连'}</span>
-                    <button class="btn-ghost btn-xs" data-test-prov="${p.id}">⟳ ${(p.type === 'codex' || p.type === 'ccr') ? '测试实际调用' : '测试连通性'}</button>
+                    <span class="ct-sub">${p.type !== 'ollama' ? '发送固定指令并反馈实际通道，不附带卡片，可能消耗少量额度。' : p.maskEnabled ? '已开云端脱敏' : '本机直连'}</span>
+                    <button class="btn-ghost btn-xs" data-test-prov="${p.id}">⟳ ${p.type !== 'ollama' ? '测试实际调用' : '测试连通性'}</button>
                   </div>
                 </div>
               `).join('')}
@@ -3138,7 +3140,7 @@
                 <div class="between" style="gap:10px;">
                   <span style="font-size:12.5px;">${label}</span>
                   <select class="sel sm" style="max-width:230px;" data-task-route="${k}">
-                    ${STATE.providers.map(p => `<option value="${p.id}" ${STATE.taskRoutes[k] === p.id ? 'selected' : ''}>${p.name}</option>`).join('')}
+                    ${STATE.providers.map(p => `<option value="${p.id}" ${STATE.taskRoutes[k] === p.id ? 'selected' : ''}>${libEscape(p.name)}</option>`).join('')}
                   </select>
                 </div>
               `).join('')}
@@ -3331,8 +3333,8 @@
         render(); showToast('已新增一条个人写作习惯');
       });
       // Settings
-      $('#btnAddProv')?.addEventListener('click', openAddProviderModal);
-      $('#btnAddProv2')?.addEventListener('click', openAddProviderModal);
+      $('#btnAddProv')?.addEventListener('click', () => openAddProviderModal());
+      $('#btnAddProv2')?.addEventListener('click', () => openAddProviderModal());
       $('#btnBackupWs')?.addEventListener('click', () => showToast('已打包本机 SQLite 与模板母版至桌面备份目录'));
       $$('[data-set-def-prov]').forEach(b => b.addEventListener('click', () => {
         STATE.providers.forEach(p => { p.isDefault = p.id === b.dataset.setDefProv; });
@@ -3345,10 +3347,11 @@
         if (p) p.config[key] = el.value;
         if (p?.type === 'ccr') render();
       }));
+      $$('[data-edit-prov]').forEach(b => b.onclick = () => openAddProviderModal(b.dataset.editProv));
       $$('[data-test-prov]').forEach(b => b.addEventListener('click', () => {
         const prov = STATE.providers.find(p => p.id === b.dataset.testProv);
         if (prov?.type === 'codex' || prov?.type === 'ccr') return demoLiveModelCall(b, prov);
-        showToast('✓ 连通正常（延迟 38ms）');
+        showToast('模拟测试通过 · ' + (prov.config.model || prov.name));
       }));
       $$('[data-task-route]').forEach(s => s.addEventListener('change', () => {
         STATE.taskRoutes[s.dataset.taskRoute] = s.value;
@@ -3953,38 +3956,76 @@
     }
 
     // 13. 新增模型提供方 & 快速切换模型 & 全局检索
-    function openAddProviderModal() {
-      openModal('模型配置', '新增模型提供方（Provider）', `
+    function openAddProviderModal(id) {
+      const prior = STATE.providers.find(p => p.id === id)
+      const protocols = {openai:'OpenAI 兼容 API',anthropic:'Anthropic 兼容 API',gemini:'Google Gemini API'}
+      if (!prior) Object.assign(protocols, {ollama:'本地 Ollama',ccr:'本地 Claude Code CLI',codex:'本地 Codex CLI'})
+      openModal('模型配置', prior ? '编辑模型' : '新增模型', `
         <div class="grid-2">
-          <label class="field"><span>显示名称 *</span><input class="inp sm" id="apName" placeholder="如：DeepSeek / 通义千问 / Claude" /></label>
-          <label class="field"><span>协议类型</span><select class="sel sm" id="apType"><option value="openai">OpenAI 兼容 API</option><option value="anthropic">Anthropic 兼容 API</option><option value="gemini">Google Gemini API</option><option value="ollama">本地 Ollama</option><option value="ccr">本地 Claude Code CLI</option><option value="codex">本地 Codex CLI</option></select></label>
+          <label class="field"><span>显示名称 *</span><input class="inp sm" id="apName" placeholder="我的推理模型" /></label>
+          <label class="field"><span>协议类型</span><select class="sel sm" id="apType">
+          ${Object.entries(protocols).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select></label>
         </div>
-        <label class="field" id="apClaudeField" style="display:none"><span>Claude Code 可执行路径（留空自动探测）</span><input class="inp sm" id="apClaudePath" placeholder="/usr/local/bin/claude" /></label>
+        <label class="field" id="apClaudeField"><span>可执行路径（留空自动探测）</span><input class="inp sm" id="apClaudePath" /></label>
         <div class="stack" id="apApiFields">
-        <div class="grid-2">
-          <label class="field"><span>Base URL / 可执行路径</span><input class="inp sm" id="apUrl" value="https://api.openai.com/v1" /></label>
-          <label class="field"><span>模型 ID</span><input class="inp sm" id="apModel" value="gpt-4o" /></label>
+          <button class="btn-ghost btn-xs" id="apExample">填入 DeepSeek 示例</button>
+          <label class="field"><span>API Base URL *</span><input class="inp sm" id="apUrl" placeholder="https://api.example.com/v1" /></label>
+          <label class="field"><span>模型 ID *</span><input class="inp sm" id="apModel" placeholder="服务商提供的模型标识" /></label>
+          <div id="apCloud" class="stack">
+            <label class="field"><span id="apKeyLabel">API Key *</span><input class="inp sm" type="password" id="apKey" autocomplete="new-password" placeholder="演示请使用模拟密钥" /></label>
+            <label class="switch"><input type="checkbox" id="apMask" checked /> 启用云端发送前自动脱敏与流式还原</label>
+          </div>
         </div>
-        <label class="field"><span>API Key（经 macOS Keychain / Windows DPAPI 加密存储）</span><input class="inp sm" type="password" id="apKey" placeholder="sk-..." /></label>
-        <label class="switch"><input type="checkbox" id="apMask" checked /> 启用云端发送前自动脱敏与流式还原</label>
-        </div>
-      `, `<span class="ct-sub">绝不明文落盘密钥</span><div class="row"><button class="btn-ghost" id="mCan">取消</button><button class="btn-primary" id="mOk">保存提供方</button></div>`, true);
+      `, `<span class="ct-sub">原型仅演示配置，不保存密钥</span><div class="row"><button class="btn-ghost" id="mCan">取消</button><button class="btn-primary" id="mOk">保存模型</button></div>`, true)
+      if (prior) {
+        $('#apType').value = prior.type
+        $('#apName').value = prior.name
+        $('#apUrl').value = prior.config.endpoint
+        $('#apModel').value = prior.config.model
+        $('#apMask').checked = prior.maskEnabled
+      }
+      const reuse = () => prior?.hasApiKey && prior.type === $('#apType').value && prior.config.endpoint === $('#apUrl').value.trim()
+      const refresh = () => {
+        const type = $('#apType').value
+        const cli = ['ccr','codex'].includes(type)
+        $('#apClaudeField').style.display = cli ? '' : 'none'
+        $('#apApiFields').style.display = cli ? 'none' : ''
+        $('#apCloud').style.display = type === 'ollama' ? 'none' : ''
+        $('#apExample').style.display = !prior && type === 'openai' && !$('#apUrl').value && !$('#apModel').value && !$('#apKey').value ? '' : 'none'
+        $('#apKeyLabel').textContent = reuse() ? 'API Key（已保存，留空沿用）' : 'API Key *'
+      }
       $('#apType').onchange = () => {
-        const cli = $('#apType').value === 'ccr';
-        $('#apClaudeField').style.display = cli ? '' : 'none';
-        $('#apApiFields').style.display = cli ? 'none' : '';
-      };
-      $('#mCan').addEventListener('click', closeModal);
-      $('#mOk').addEventListener('click', () => {
-        const name = $('#apName').value.trim();
-        if (!name) return showToast('请填写模型显示名称');
-        const type = $('#apType').value;
-        const cli = type === 'ccr';
-        const config = cli ? { binPath: $('#apClaudePath').value.trim(), desc: '直接运行 claude -p，使用本机 Claude Code 的登录与模型配置。' }
-          : { endpoint: $('#apUrl').value, model: $('#apModel').value, desc: '自定义模型配置' };
-        STATE.providers.push({ id: 'prov-' + Date.now(), name, type, isDefault: false, maskEnabled: !cli && $('#apMask').checked, hasApiKey: !cli && !!$('#apKey').value, config });
-        closeModal(); render(); showToast(`已新增模型「${name}」`);
-      });
+        for (const field of ['#apUrl','#apModel','#apKey','#apClaudePath']) $(field).value = ''
+        refresh()
+      }
+      $('#apExample').onclick = () => {
+        $('#apName').value ||= 'DeepSeek V3'
+        $('#apUrl').value = 'https://api.deepseek.com/v1'
+        $('#apModel').value = 'deepseek-chat'
+        refresh()
+      }
+      for (const field of ['#apUrl','#apModel','#apKey']) $(field).oninput = refresh
+      refresh()
+      $('#mCan').onclick = closeModal
+      $('#mOk').onclick = () => {
+        const name = $('#apName').value.trim()
+        if (!name) return showToast('请填写模型显示名称')
+        const type = $('#apType').value
+        const cli = ['ccr','codex'].includes(type)
+        const cloud = !cli && type !== 'ollama'
+        const endpoint = $('#apUrl').value.trim()
+        const model = $('#apModel').value.trim()
+        if (!cli && (!/^https?:\/\/[^/?#\s]+[^?#\s]*$/.test(endpoint) || !model)) return showToast('请检查接口地址和模型 ID')
+        if (cloud && !reuse() && !$('#apKey').value.trim()) return showToast('请填写 API Key')
+        $('#apKey').value = ''
+        const config = cli ? { binPath: $('#apClaudePath').value.trim(), args:'', desc:protocols[type] } : {endpoint, model, desc:protocols[type]}
+        const data = {name, type, maskEnabled:cloud && $('#apMask').checked, hasApiKey:cloud, config}
+        if (prior) Object.assign(prior, data)
+        else STATE.providers.push({...data,id:'prov-'+Date.now(),isDefault:false})
+        closeModal()
+        render()
+        showToast(prior ? '模型配置已更新' : '已新增模型')
+      }
     }
 
     function openQuickModelModal() {
@@ -3992,7 +4033,7 @@
         <div class="stack">
           ${STATE.providers.map(p => `
             <div class="sub-panel" style="flex-direction:row;align-items:center;justify-content:space-between;">
-              <div><b>${p.name}</b><div class="ct-sub">${p.config.desc || p.config.endpoint}</div></div>
+              <div><b>${libEscape(p.name)}</b><div class="ct-sub">${p.config.desc || p.config.endpoint}</div></div>
               ${p.isDefault ? '<span class="badge brand">当前默认</span>' : `<button class="btn-ghost btn-sm" data-qm-sw="${p.id}">切换使用</button>`}
             </div>
           `).join('')}
@@ -4021,7 +4062,7 @@
         const cards = STATE.cards.filter(c => (c.title + c.content + c.originLabel).toLowerCase().includes(kw));
         const tpls = STATE.templates.filter(t => (t.name + t.description).toLowerCase().includes(kw));
         box.innerHTML = `
-          ${projs.map(p => `<div class="sub-panel" style="cursor:pointer;" data-gs-p="${p.id}"><b>[项目] ${p.name}</b><span class="ct-sub">${p.line}</span></div>`).join('')}
+          ${projs.map(p => `<div class="sub-panel" style="cursor:pointer;" data-gs-p="${p.id}"><b>[项目] ${libEscape(p.name)}</b><span class="ct-sub">${p.line}</span></div>`).join('')}
           ${delivs.map(d => `<div class="sub-panel" style="cursor:pointer;" data-gs-d="${d.id}"><b>[交付物] ${d.title}</b><span class="ct-sub">${MODE_LABEL[d.mode]} · V${d.version}</span></div>`).join('')}
           ${cards.map(c => `<div class="sub-panel" style="cursor:pointer;" data-gs-c="${c.id}"><b>[知识 · ${TIER_LABEL[c.tier]}] ${c.title}</b><span class="mono ct-sub">${c.originLabel}</span></div>`).join('')}
           ${tpls.map(t => `<div class="sub-panel" style="cursor:pointer;" data-gs-t="${t.id}"><b>[模板] ${t.name}</b><span class="ct-sub">${t.groupLine}</span></div>`).join('')}
@@ -4239,7 +4280,8 @@
         const result = $('#peProbeResult');
         const message = provider.type === 'ccr'
           ? '实际调用通过 · 通道：本机 Claude Code CLI（/usr/local/bin/claude，已禁用无关 skills/MCP）'
-          : '模拟测试通过 · 已收到预期 JSON · 实际路径 /usr/local/bin/codex';
+          : provider.type === 'codex' ? '模拟测试通过 · 已收到预期 JSON · 实际路径 /usr/local/bin/codex'
+          : '模拟测试通过 · ' + provider.config.model;
         if (result && button.id === 'peProbe') result.textContent = message;
         else showToast(message);
       }, 800);
@@ -4289,7 +4331,7 @@
           ${!done ? `<div class="row wrap"><label>本次抽取模型 <select id="peModel" class="sel sm" ${running?'disabled':''}>
             ${STATE.providers.map(p=>`<option value="${p.id}" ${p.id===job.providerId?'selected':''}>${p.id===STATE.taskRoutes.extract?'跟随设置 · ':''}${libEscape(p.name)}</option>`).join('')}
             </select></label><span class="ct-sub">仅对本批和后续批次生效，不修改全局设置。</span>
-            ${!running && ['codex', 'ccr'].includes(STATE.providers.find(p=>p.id===job.providerId)?.type) ? '<button class="btn-ghost btn-xs" id="peProbe">测试实际调用</button><span class="ct-sub">仅发送固定测试指令并显示实际通道（不附带卡片，可能消耗少量额度）。</span><span id="peProbeResult" role="status"></span>' : ''}
+            ${!running && ['codex','ccr','openai','anthropic','gemini'].includes(STATE.providers.find(p=>p.id===job.providerId)?.type) ? '<button class="btn-ghost btn-xs" id="peProbe">测试实际调用</button><span class="ct-sub">仅发送固定测试指令并显示实际通道（不附带卡片，可能消耗少量额度）。</span><span id="peProbeResult" role="status"></span>' : ''}
             ${!running ? '<button id="peFail" class="btn-ghost btn-xs">演示上游故障</button>' : ''}</div>` : ''}
           <div class="stack" style="gap:8px;max-height:42vh;overflow-y:auto;">
             ${job.items.map(it => {

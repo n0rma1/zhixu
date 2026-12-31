@@ -41,7 +41,7 @@ export type ModalState =
   | { type: 'onboarding' }
   | { type: 'search' }
   | { type: 'quickModel' }
-  | { type: 'addProvider' }
+  | { type: 'addProvider'; providerId?: string }
   | { type: 'newProject' }
   | { type: 'folderScan'; projectId?: string }
   | { type: 'curateSource'; sourceId: string }

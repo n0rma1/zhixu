@@ -131,7 +131,10 @@ it('uses the configured provider timeout for Claude CLI, Codex, and Cloud across
   const extract = (providerId?: string) => service.handleRpc(IPC.KB_EXTRACT_PERSONAL, { cardIds: [a.id], providerId })
   await expect(extract('ccr')).rejects.toThrow('180 秒')
   await expect(extract('codex')).rejects.toThrow('180 秒')
-  await expect(extract('cloud_ds')).rejects.toThrow('120 秒')
+  const cloud = service.repos.settings.upsertProvider({
+    name: '自选模型', type: 'openai', config: { endpoint: 'https://example.test/v1', model: 'test' }
+  })
+  await expect(extract(cloud.id)).rejects.toThrow('120 秒')
   service.repos.settings.setTaskRoute('extract', 'codex')
   await expect(extract()).rejects.toThrow('180 秒')
   const ccr = service.repos.settings.getProvider('ccr')!

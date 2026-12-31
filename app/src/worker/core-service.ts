@@ -1,3 +1,4 @@
+import { baseUrl, canReuseKey, cloudConfigIssue, isCloudProtocol } from '../shared/cloud-model'
 import fs from 'fs'
 import path from 'path'
 import { isWorkspaceCard } from '../shared/project-knowledge'
@@ -839,18 +840,35 @@ export class ZhixuCoreService {
         return this.listModelProviders()
       case IPC_CHANNELS.MODEL_UPSERT_PROVIDER: {
         const parsed = ProviderUpsertSchema.parse(p)
-        const encrypted =
-          parsed.apiKey && parsed.apiKey.trim()
-            ? await this.encryptSecret(parsed.apiKey.trim())
-            : undefined
+        const { type, id } = parsed
+        const name = parsed.name.trim()
+        if (!name) throw new Error('请填写模型显示名称')
+        const previous = id ? this.repos.settings.getProvider(id) : undefined
+        if (id && !previous) throw new Error('模型配置已不存在，请刷新后重试')
+        let config = parsed.config
+        let encrypted: string | undefined
+        if (isCloudProtocol(type)) {
+          const endpoint = baseUrl(config.endpoint)
+          const model = typeof config.model === 'string' ? config.model.trim() : ''
+          const issue = cloudConfigIssue(endpoint, model)
+          if (issue) throw new Error(issue)
+          // Never serialize the form or the API key as provider configuration.
+          config = { endpoint, model, timeoutMs: previous?.config.timeoutMs ?? 120000,
+            maxConcurrency: previous?.config.maxConcurrency ?? 4 }
+          const key = parsed.apiKey?.trim()
+          if (key) {
+            encrypted = await this.encryptSecret(key)
+            if (!encrypted) throw new Error('系统密钥存储不可用，未保存模型。请解锁系统密钥链后重试。')
+          } else if (!canReuseKey(previous, type, endpoint)) {
+            throw new Error(previous?.hasApiKey ? '协议或地址已变更，请重新填写 API Key' : '请填写 API Key')
+          }
+        } else if (previous && isCloudProtocol(previous.type)) {
+          throw new Error('请单独添加本地模型')
+        }
         return this.repos.settings.upsertProvider({
-          id: parsed.id,
-          name: parsed.name,
-          type: parsed.type,
-          config: parsed.config,
-          apiKeyEncrypted: encrypted,
-          isDefault: parsed.isDefault,
-          maskEnabled: parsed.maskEnabled
+          id, name, type, config, apiKeyEncrypted: encrypted, isDefault: parsed.isDefault,
+          maskEnabled: parsed.maskEnabled ?? previous?.maskEnabled ?? isCloudProtocol(type),
+          status: isCloudProtocol(type) ? 'configured' : undefined
         })
       }
       case IPC_CHANNELS.MODEL_DELETE_PROVIDER:

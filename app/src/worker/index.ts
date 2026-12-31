@@ -28,7 +28,7 @@ let secretSeq = 0
 function requestMainSecret(op: 'encrypt' | 'decrypt', value: string): Promise<string | null> {
   return new Promise((resolve) => {
     if (!mainPort) {
-      resolve(op === 'encrypt' ? Buffer.from(value, 'utf8').toString('base64') : null)
+      resolve(null)
       return
     }
     const secretReqId = `sec_${++secretSeq}`
