@@ -44,7 +44,10 @@ export const useOrganization = create<State>((set, get) => ({
     const { batches } = initial
     set({ job: { ...initial, status: 'running' } })
     for (let i = initial.completed; i < batches.length; i++) {
-      const preview = await useAppStore.getState().invoke<Proposal[]>(IPC.KB_ORGANIZE, { ids: batches[i] })
+      const scopes = new Map(useAppStore.getState().cards.map(c => [c.id, scopeOf(c)]))
+      const previous = (get().job?.rows || []).filter(row => row.selected && scopes.has(row.id) &&
+        scopes.get(row.id) === scopes.get(batches[i][0])).slice(-80).map(({ id, path }) => ({ id, path }))
+      const preview = await useAppStore.getState().invoke<Proposal[]>(IPC.KB_ORGANIZE, { ids: batches[i], previous })
       const job = get().job
       if (!job || job.batches !== batches) return
       if (!preview) {

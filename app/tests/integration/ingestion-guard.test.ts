@@ -146,3 +146,23 @@ it('links equivalent rules across distinct files and respects their conditions',
   expect(service.getBootstrap().library.sources?.[standard.id]).toHaveLength(2)
   expect(kb.listConflicts()[0].oldCardId).toBe(standard.id)
 })
+
+it('learns industry categories during extraction and reuses them without a separate organizing call', async () => {
+  const { kb, scan, curate } = productSpace()
+  write('挂号.md', '门诊预约开放时间')
+  write('排班.md', '预约排班与号源')
+  await scan()
+  const model = vi.spyOn(service.gateway, 'completeText').mockResolvedValueOnce({ providerName:'mock', text:JSON.stringify([
+    { title:'挂号时间', cardType:'业务规则', content:'提前七天开放挂号。', categoryPath:'医疗服务 > 门诊预约 > 放号时间' }
+  ]) }).mockResolvedValueOnce({ providerName:'mock', text:JSON.stringify([
+    { title:'号源调度', cardType:'业务规则', content:'医生请假后冻结未分配号源。', categoryPath:'业务知识/预约挂号/排班', domainAliases:['门诊预约'] },
+    { title:'需求预测流程', cardType:'业务规则', content:'按周预测各科室需求。', categoryPath:'错误/超出/三级/路径' }
+  ]) })
+  expect(await curate()).toMatchObject({ createdCards:3 })
+  expect(model).toHaveBeenCalledTimes(2)
+  expect(model.mock.calls[1][0].messages[1].content).toContain('医疗服务/门诊预约/放号时间')
+  const { byId } = service.getBootstrap().library
+  const pathFor = (title: string) => byId[kb.listCards().find(c => c.title === title)!.id]
+  expect(pathFor('号源调度')).toMatchObject({ path:'医疗服务/门诊预约/排班', method:'ai' })
+  expect(pathFor('需求预测流程')).toMatchObject({ path:'业务知识/需求预测/预测流程', method:'local' })
+})

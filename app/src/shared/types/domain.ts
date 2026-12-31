@@ -245,6 +245,8 @@ export interface PromoteEntityMatch {
 }
 
 export interface PersonalKnowledgeDraft {
+  categoryPath?: string
+  categoryEdited?: boolean
   sourceCardId: string
   sourceUpdatedAt: string
   title: string

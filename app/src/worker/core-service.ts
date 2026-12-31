@@ -315,7 +315,7 @@ export class ZhixuCoreService {
       case IPC_CHANNELS.KB_LIBRARY_CHANGE:
         return this.library.change(p)
       case IPC_CHANNELS.KB_ORGANIZE:
-        return this.library.organize(p.ids)
+        return this.library.organize(p.ids, p.previous)
       case IPC_CHANNELS.KB_COMPOSE:
         return this.library.compose(p)
       case IPC_CHANNELS.KB_APPLY_COMPOSITION:

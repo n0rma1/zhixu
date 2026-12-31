@@ -145,3 +145,23 @@ it('uses the configured provider timeout for Claude CLI, Codex, and Cloud across
   })
   await expect(extract('ccr')).rejects.toThrow('90 秒')
 })
+
+it('previews a reusable personal domain, rejects sensitive category names and persists only on confirmation', async () => {
+  const { kb,a,b } = setup()
+  const model = vi.spyOn(service.gateway, 'completeText')
+  for (const [card, categoryPath] of [[a,'业务知识/需求计划/滚动修订'], [b,'测试客户乙/私有目录']] as const) {
+    model.mockResolvedValueOnce({ providerName:'mock', text:JSON.stringify({items:[
+      { index:1, title:'按月修订',content:'每月核对差异及原因。', categoryPath }
+    ]}) })
+    const drafts = await service.handleRpc(IPC.KB_EXTRACT_PERSONAL, {cardIds:[card.id]}) as PersonalKnowledgeDraft[]
+    if (card === b) {
+      expect(drafts[0].categoryPath).toBeUndefined()
+      continue
+    }
+    expect(drafts[0].categoryPath).toBe('业务知识/需求预测/滚动修订')
+    expect(kb.listCards({ tier:'personal' })).toHaveLength(0)
+    await service.handleRpc(IPC.KB_CONFIRM_PERSONAL, {drafts})
+    const [created] = kb.listCards({ tier:'personal' })
+    expect(service.getBootstrap().library.byId[created.id].path).toBe(drafts[0].categoryPath)
+  }
+})

@@ -60,7 +60,11 @@ export const SourceCreateSchema = z.object({
   autoApproveThreshold: z.number().int().min(50).max(100).nullable().optional()
 })
 
+export const DomainAliasesSchema = z.array(z.string().trim().min(1).max(32)).max(8).optional().catch([])
+
 export const ExtractedCardItemSchema = z.object({
+  domainAliases: DomainAliasesSchema,
+  categoryPath: z.string().trim().nullish().catch(null),
   cardType: KnowledgeCardTypeSchema,
   title: z.string().min(2).max(140),
   content: z.string().min(5).max(2000),

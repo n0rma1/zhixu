@@ -1,3 +1,4 @@
+import { scopeOf, type Placement } from '../../../shared/knowledge-library'
 import { productBoundary } from '../project-boundary'
 import type Database from 'better-sqlite3'
 import type {
@@ -52,6 +53,33 @@ const cardCountSql = `(SELECT COUNT(*) FROM knowledge_cards kc WHERE kc.id IN ($
 
 export class KnowledgeRepository {
   constructor(private db: Database.Database) {}
+
+  // Only expose directory names. A project may also borrow its own product's vocabulary.
+  catalogPaths(owner: Pick<KnowledgeCard, 'tier' | 'projectId' | 'productId'>, associatedProduct?: string | null, curatedOnly = false) {
+    const scopes = [scopeOf(owner)]
+    if (owner.tier === 'project' && associatedProduct) scopes.push('product:' + associatedProduct)
+    const names = new Set<string>()
+    const folders = this.db.prepare('SELECT path FROM knowledge_folders WHERE scope=?').pluck()
+    const refs = scopes.some(s => s.startsWith('product:')) ? this.referenceFiles() : null
+    for (const scope of scopes) {
+      for (const name of folders.all(scope)) names.add(String(name))
+      const [tier, id] = scope.split(':')
+      const filter = tier === 'project' ? 'AND k.project_id=?' : tier === 'product' ? 'AND k.product_id=?' : ''
+      const rows = this.db.prepare(`SELECT k.raw_file_id, json_extract(m.detail_json,'$.path') AS path
+        FROM knowledge_cards k JOIN knowledge_placements m ON m.card_id=k.id
+        WHERE k.status='active' AND k.tier=? ${filter}
+        AND (json_extract(m.detail_json,'$.method')!='local' OR ?=0)
+        ORDER BY m.updated_at DESC`).all(tier, ...(id ? [id] : []), Number(curatedOnly)) as {raw_file_id:string; path:string}[]
+      for (const row of rows) if (!refs?.has(row.raw_file_id) && row.path !== '未分类') names.add(row.path)
+    }
+    return [...names]
+  }
+
+  savePlacement(id: string, data: Placement) {
+    this.db.prepare(`INSERT INTO knowledge_placements(card_id,detail_json,updated_at) VALUES (?,?,?)
+      ON CONFLICT(card_id) DO UPDATE SET detail_json=excluded.detail_json, updated_at=excluded.updated_at`)
+      .run(id, JSON.stringify(data), nowIso())
+  }
 
   // ==================== Data Sources ====================
 

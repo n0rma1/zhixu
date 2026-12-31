@@ -1,3 +1,5 @@
+import { DomainAliasesSchema } from '../../shared/schemas'
+import { CLASSIFICATION_GUIDE, suggestedPath, TAXONOMY_VERSION, validPath } from '../../shared/knowledge-taxonomy'
 import type Database from 'better-sqlite3'
 import { z } from 'zod'
 import {
@@ -6,13 +8,13 @@ import {
 } from '../../shared/knowledge-library'
 import type { KnowledgeCard } from '../../shared/types/domain'
 import type { Repositories } from '../db/seed'
-import { nowIso, safeJsonParse, sha256Text } from '../db/utils'
+import { safeJsonParse, sha256Text } from '../db/utils'
 import type { ModelGateway } from '../models/gateway'
 import { conflictEvidence } from './conflict-detection'
 import { maskPersonalKnowledge } from './promote'
 
 const text = z.string().trim().min(1)
-const path = text.transform(normalizePath).refine((s) => !!s && s.length <= 80 && s.split('/').length <= 2, '请输入一级或二级目录')
+const path = text.transform(normalizePath).refine(validPath, '目录最多三级，长度不超过 80 字')
 const fields = z.object({
   path, stage: text.max(40), tags: z.array(text.max(32)).max(12), summary: z.string().trim().max(600)
 })
@@ -28,19 +30,13 @@ const changes = z.discriminatedUnion('action', [
 export class KnowledgeLibraryService {
   constructor(private db: Database.Database, private repos: Repositories, private gateway: ModelGateway) {}
 
-  private save(id: string, data: Placement) {
-    this.db.prepare(`INSERT INTO knowledge_placements(card_id,detail_json,updated_at) VALUES (?,?,?)
-      ON CONFLICT(card_id) DO UPDATE SET detail_json=excluded.detail_json, updated_at=excluded.updated_at`)
-      .run(id, JSON.stringify(data), nowIso())
-  }
-
   private active(id: string) {
     const card = this.repos.kb.getCard(id)
     if (!card || card.status !== 'active') throw new Error('卡片已变化，请刷新后重试')
     return card
   }
 
-  // Enrich only missing records. Never re-read, reparse or update an original file/card.
+  // Upgrade local paths once. Preserve manual and confirmed AI decisions and all non-path metadata.
   load(cards: KnowledgeCard[]): Library {
     const byId: Library['byId'] = {}
     const history: Library['history'] = {}
@@ -48,23 +44,24 @@ export class KnowledgeLibraryService {
     const rows = this.db.prepare(`SELECT card_id,detail_json FROM knowledge_placements m
       JOIN knowledge_cards k ON k.id=m.card_id WHERE k.status='active'`).all() as {card_id: string; detail_json: string}[]
     for (const r of rows) byId[r.card_id] = JSON.parse(r.detail_json)
-    const missing = cards.filter((c) => c.status === 'active' && !byId[c.id])
+    const missing = cards.filter((c) => {
+      const meta = byId[c.id]
+      return c.status === 'active' && (!meta || (meta.method === 'local' && (meta.taxonomyVersion ?? 0) < TAXONOMY_VERSION))
+    })
     if (missing.length) {
       const files = this.db.prepare('SELECT rel_path FROM raw_files WHERE id=?').pluck()
+      const catalogs = new Map<string, string[]>()
       const projects = this.repos.projects.listProjects(true)
       this.db.transaction(() => {
         for (const c of missing) {
           const project = projects.find((p) => p.id === c.projectId)
-          const scopes = [scopeOf(c)]
-          if (project?.productId) scopes.push('product:' + project.productId)
-          const known = folders.filter((f) => scopes.includes(f.scope)).map((f) => f.path)
-          for (const other of cards) {
-            const meta = byId[other.id]
-            if (meta && meta.method !== 'local' && scopes.includes(scopeOf(other))) known.push(meta.path)
-          }
+          const scope = scopeOf(c)
+          if (!catalogs.has(scope)) catalogs.set(scope, this.repos.kb.catalogPaths(c, project?.productId, true))
           const file = c.rawFileId ? String(files.get(c.rawFileId) || '') : ''
-          byId[c.id] = inferPlacement(c, file, project, known)
-          this.save(c.id, byId[c.id])
+          const inferred = inferPlacement(c, file, catalogs.get(scope))
+          const old = byId[c.id]
+          byId[c.id] = old ? { ...old, path: inferred.path, taxonomyVersion: TAXONOMY_VERSION } : inferred
+          this.repos.kb.savePlacement(c.id, byId[c.id])
         }
       })()
     }
@@ -103,11 +100,11 @@ export class KnowledgeLibraryService {
       const { byId, folders } = this.load(cards)
       if (input.action === 'favorite') {
         const meta = byId[this.active(input.id).id]
-        this.save(input.id, { ...meta, favorite: !meta.favorite })
+        this.repos.kb.savePlacement(input.id, { ...meta, favorite: !meta.favorite })
       } else if (input.action === 'move') {
         for (const id of input.ids) {
           const meta = byId[this.active(id).id]
-          this.save(id, { ...meta, method: 'manual', path: input.path,
+          this.repos.kb.savePlacement(id, { ...meta, method: 'manual', path: input.path,
             stage: input.stage ?? meta.stage, tags: input.tags ?? meta.tags })
         }
       } else if (input.action === 'apply') {
@@ -116,7 +113,7 @@ export class KnowledgeLibraryService {
           if (this.revision(this.active(row.id), meta) !== row.revision) throw new Error('卡片或分类已有变化，请重新整理')
           const related = row.related.filter((id) => id !== row.id && byId[id] &&
             scopeOf(this.active(id)) === scopeOf(this.active(row.id)))
-          this.save(row.id, { ...meta, ...fields.parse(row), related, reason: row.reason, method: 'ai' })
+          this.repos.kb.savePlacement(row.id, { ...meta, ...fields.parse(row), related, reason: row.reason, method: 'ai' })
         }
       } else {
         const { scope } = input
@@ -127,7 +124,7 @@ export class KnowledgeLibraryService {
         const add = this.db.prepare('INSERT OR IGNORE INTO knowledge_folders(scope,path) VALUES (?,?)')
         if (previous) {
           for (const card of cards.filter((c) => scopeOf(c) === scope && matches(byId[c.id].path))) {
-            this.save(card.id, { ...byId[card.id], path: moved(byId[card.id].path), method: 'manual' })
+            this.repos.kb.savePlacement(card.id, { ...byId[card.id], path: moved(byId[card.id].path), method: 'manual' })
           }
           for (const f of folders.filter((f) => f.scope === scope && matches(f.path))) {
             this.db.prepare('DELETE FROM knowledge_folders WHERE scope=? AND path=?').run(scope, f.path)
@@ -152,30 +149,33 @@ export class KnowledgeLibraryService {
     return safeJsonParse<unknown>(result.text.match(/\{[\s\S]*\}/)?.[0], null)
   }
 
-  async organize(input: unknown): Promise<Proposal[]> {
+  async organize(input: unknown, previous: unknown = []): Promise<Proposal[]> {
     const cards = ids.parse(input).map((id) => this.active(id))
     const references = this.repos.kb.referenceFiles()
     if (cards.some(c => references.has(c.rawFileId || ''))) throw new Error('项目引用不能按产品知识整理')
     const scope = scopeOf(cards[0])
     if (cards.length > 16 || cards.some((c) => scopeOf(c) !== scope)) throw new Error('请分空间整理，每批最多 16 张')
     const all = this.repos.kb.listCards()
-    const { byId, folders } = this.load(all)
+    const { byId } = this.load(all)
     const project = cards[0].projectId ? this.repos.projects.getProject(cards[0].projectId) : null
-    const scopes = [scope]
-    if (project?.productId) scopes.push('product:' + project.productId)
-    const paths = new Set(folders.filter((f) => scopes.includes(f.scope)).map((f) => f.path))
-    for (const c of all) if (scopes.includes(scopeOf(c))) paths.add(byId[c.id].path)
-    const answer = await this.ask(`按业务主题归类知识，优先复用现有目录，必要时建议新目录。产品按能力、项目按客户业务和实施阶段（继承关联产品目录）、个人按方法论。
+    const paths = this.repos.kb.catalogPaths(cards[0], project?.productId)
+    const prior = z.array(z.object({ id: text, path: z.string() })).max(80).parse(previous)
+    const eligible = new Set(all.filter(c => !c.projectReference && scopeOf(c) === scope).map(c => c.id))
+    for (const row of prior) {
+      const name = normalizePath(row.path)
+      if (eligible.has(row.id) && validPath(name) && !paths.includes(name)) paths.unshift(name)
+    }
+    const answer = await this.ask(`${CLASSIFICATION_GUIDE}
 区分项目差异、版本演进和真实矛盾。项目中有复用价值的可标记“产品化建议”或“可复用经验”。标记相同或互补的条目，不合并互相矛盾或适用范围不同的结论。
-返回 {"rows":[{"index":1,"path":"一级/二级","stage":"阶段","tags":["标签"],"summary":"简短摘要，保留规则和条件","related":[2],"reason":"重复或互补理由"}]}。
-每个输入序号恰好返回一次。一级或两级目录共不超过80字，阶段40字以内，标签最多6个各12字以内，摘要120字以内。无关联则 related 为 []。索引从1开始。`, {
-      tier: cards[0].tier, line: project?.line, paths: [...paths],
+返回 {"rows":[{"index":1,"path":"大类/领域/专题","domainAliases":[],"stage":"阶段","tags":["标签"],"summary":"简短摘要，保留规则和条件","related":[2],"reason":"重复或互补理由"}]}。
+每个输入序号恰好返回一次。阶段40字以内，标签最多6个各12字以内，摘要120字以内。无关联则 related 为 []。索引从1开始。`, {
+      tier: cards[0].tier, line: project?.line, paths: paths.slice(0, 80),
       cards: cards.map((c, i) => ({ index: i + 1, title: shortTitle(c), type: c.cardType, path: byId[c.id].path,
         condition: c.applicableCondition, content: c.content.slice(0, 1500) }))
     })
     const index = z.number().int().min(1).max(cards.length)
     const parsed = z.object({ rows: z.array(fields.extend({
-      index, related: z.array(index).default([]), reason: z.string().default('')
+      index, domainAliases: DomainAliasesSchema, related: z.array(index).default([]), reason: z.string().default('')
     })).length(cards.length) }).safeParse(answer)
     if (!parsed.success || new Set(parsed.data.rows.map((r) => r.index)).size !== cards.length) {
       throw new Error('模型返回的分类不完整，未修改卡片，可重试本批')
@@ -184,7 +184,9 @@ export class KnowledgeLibraryService {
       const c = cards[row.index - 1]
       const meta = byId[c.id]
       const tags = [...new Set([...meta.tags, ...row.tags])].slice(0, 12)
-      return { ...meta, ...fields.parse(row), tags, id: c.id, title: c.title,
+      const proposed = suggestedPath(row.path, paths, row.domainAliases) || meta.path
+      paths.push(proposed)
+      return { ...meta, ...fields.parse(row), path: proposed, tags, id: c.id, title: c.title,
         revision: this.revision(c, meta), reason: row.reason,
         related: [...new Set(row.related.filter((n) => n !== row.index).map((n) => cards[n - 1].id))] }
     })
@@ -280,7 +282,7 @@ export class KnowledgeLibraryService {
         kb.createConflict({ tier: 'product', productId: created.productId, businessObject: draft.title,
           oldCardId: conflict.id, newCardId: created.id, aiAdvice: conflictEvidence(conflict.content, draft.content)! })
       } else if (!product) {
-        this.save(created.id, { ...meta, method: 'manual', summary: '', related: [], reason: '',
+        this.repos.kb.savePlacement(created.id, { ...meta, method: 'manual', summary: '', related: [], reason: '',
           favorite: cards.some((c) => byId[c.id].favorite),
           tags: [...new Set(cards.flatMap((c) => byId[c.id].tags))].slice(0, 12) })
         for (const c of cards) kb.updateCard(c.id, { status: 'archived', supersededBy: created.id })

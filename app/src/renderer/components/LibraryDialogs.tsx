@@ -32,7 +32,7 @@ export function OrganizeDialog() {
       <button className="btn ghost sm" onClick={closeModal} disabled={saving}><ChevronDown size={14}/> 收起</button>
     </div>
     <div className="m-body stack">
-      <div className="notice blue">按产品、项目和个人层分别整理已有卡片，无需重新提取文档。目录用 / 分为两级。手动分类默认不勾选，应用后只更新分类、阶段、标签和摘要。合并须另行确认。</div>
+      <div className="notice blue">按产品、项目和个人层分别整理已有卡片，无需重新提取文档。按用途归纳大类，合并同义领域，再按需细分专题。优先复用已有目录，路径最多三级（大类/领域/专题）。手动分类默认不勾选，应用后只更新分类、阶段、标签和摘要。合并须另行确认。</div>
       <div className="between">
         <strong>已处理 {completed} / {batches.length} 批 · 已选 {selected.length} 张</strong>
         {!!rows.length && <button className="btn ghost xs" onClick={() => edit('*', { selected: selected.length !== rows.length })}>

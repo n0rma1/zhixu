@@ -124,7 +124,7 @@ export function PersonalKnowledgeModal() {
           <div className="notice blue stack gap4">
             <strong>产品标准层 {productCount} 张 · 项目客户层 {sources.length - productCount} 张</strong>
             <span>按产品和项目分别脱敏，交给知识提炼模型筛选可复用的方法、步骤和经验。原卡片保持不变。</span>
-            <span>个人层知识可跨项目使用。请先检查标题和正文，去除客户信息及专属约定，再确认入库。</span>
+            <span>个人层知识可跨项目使用。请先检查分类、标题和正文，去除客户信息及专属约定，再确认入库。</span>
           </div>
           <div className="between wrap gap8" aria-live="polite">
             <strong>已处理 {completed} / {batches.length} 批 · 提炼 {items.length} 条</strong>
@@ -180,6 +180,9 @@ export function PersonalKnowledgeModal() {
                 </details>
                 <input type="text" aria-label="个人知识标题" value={item.title} disabled={saving}
                   onChange={(e) => edit(item.sourceCardId, { title: e.target.value })} />
+                <input type="text" aria-label="个人知识分类" placeholder="大类/领域/专题，留空自动归类"
+                  value={item.categoryPath || ''} disabled={saving} maxLength={80}
+                  onChange={(e) => edit(item.sourceCardId, { categoryPath: e.target.value, categoryEdited: true })} />
                 <textarea rows={4} aria-label="个人知识正文" value={item.content} disabled={saving}
                   onChange={(e) => edit(item.sourceCardId, { content: e.target.value })} />
               </div>

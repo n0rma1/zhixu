@@ -1,3 +1,4 @@
+import { categoryKeywords, prefixes, validPath } from '@shared/knowledge-taxonomy'
 import { createPortal } from 'react-dom'
 import { useMemo, useState } from 'react'
 import {
@@ -18,7 +19,7 @@ import '../styles/knowledge-library.css'
 type Card = KnowledgeCard
 type Editor = { action: 'folder' | 'move'; path: string; scope: string; previous?: string; ids?: string[]; stage?: string; tags?: string }
 const views = ['知识卡片', '知识综述', '关联文档', '产品差异', '历史变更', '重复与整合'] as const
-const root = (s: string) => s.split('/')[0]
+const domain = (s: string) => s.split('/').slice(0, 2).join('/')
 const unique = (names: string[]) => [...new Set(names)].sort((a, b) => a.localeCompare(b, 'zh-CN'))
 const excerpt = (s: string) => s.replace(/[#*|>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 155)
 const label = (c: Card) => c.tier === 'product' ? 'cyan' : c.tier === 'personal' ? 'purple' : 'blue'
@@ -67,15 +68,16 @@ export function KnowledgeLibrary({ pool, project, tier = 'all' }: { pool: Card[]
   ])
   const inherited = current?.productId ? cards.filter((c) => !c.projectReference && c.tier === 'product' && c.productId === current.productId) : []
   const suggestions = unique([...paths, ...inherited.map((c) => meta(c).path),
-    ...library.folders.filter((f) => f.scope === 'product:' + current?.productId).map((f) => f.path)])
+    ...library.folders.filter((f) => f.scope === 'product:' + current?.productId).map((f) => f.path)].flatMap(prefixes))
   const trail = (c: Card) => byStage ? meta(c).stage : meta(c).path
-  const names = byStage ? unique(scoped.map(trail)) : paths
+  const names = byStage ? unique(scoped.map(trail)) : [...new Set(paths.flatMap(prefixes))]
+  const parents = new Set(names.filter(k => k.includes('/')).map(k => k.slice(0, k.lastIndexOf('/'))))
   const pending = (c: Card) => c.cardType === '待确认项' || meta(c).tags.includes('待确认')
   const matches = (c: Card, key: string) => key === '' || (key === '#star' ? meta(c).favorite :
     key === '#pending' ? pending(c) : trail(c) === key || trail(c).startsWith(key + '/'))
   const visible = scoped.filter((c) => matches(c, folder) && (!type || c.cardType === type)
     && (!tag || meta(c).tags.includes(tag)) && [c.title, c.content, c.originLabel, meta(c).summary, owner(c),
-      meta(c).path, meta(c).stage, ...meta(c).tags].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
+      meta(c).path, categoryKeywords(meta(c).path), meta(c).stage, ...meta(c).tags].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
   const selectable = visible.filter(c => !c.projectReference)
   const checked = selectable.filter((c) => picked.includes(c.id))
   const selected = new Set(checked.map((c) => c.id))
@@ -86,17 +88,17 @@ export function KnowledgeLibrary({ pool, project, tier = 'all' }: { pool: Card[]
   const groups = useMemo(() => {
     const result = new Map<string, Card[]>()
     for (const c of visible) {
-      const key = root(trail(c))
+      const key = byStage ? trail(c) : domain(trail(c))
       if (!result.has(key)) result.set(key, [])
       result.get(key)!.push(c)
     }
     return [...result]
-  }, [visible])
+  }, [visible, byStage])
   const toggle = (prev: string[], id: string) => prev.includes(id) ? prev.filter((k) => k !== id) : [...prev, id]
   const choose = (key: string) => {
     setFolder(key)
     setPicked([])
-    if (key && !opened.includes(root(key))) setOpened([...opened, root(key)])
+    if (key && !byStage) setOpened(prev => [...new Set([...prev, ...prefixes(key)])])
   }
   const reset = () => { choose(''); setQuery(''); setType(''); setTag('') }
   const mutate = async (payload: unknown, message: string, channel: string = IPC.KB_LIBRARY_CHANGE) => {
@@ -117,12 +119,18 @@ export function KnowledgeLibrary({ pool, project, tier = 'all' }: { pool: Card[]
   }
   const manage = (previous?: string) => {
     const preferred = scope || (productSpace ? 'product:' + project.productId : project ? 'project:' + project.id : scopeOptions.keys().next().value)
-    setEditor({ action: 'folder', scope: folderScopes(previous).find(([id]) => id === preferred)?.[0] || folderScopes(previous)[0]?.[0] || 'personal', path: previous || '', previous })
+    const choices = folderScopes(previous)
+    const parent = folder && !folder.startsWith('#') && folder !== '未分类' && prefixes(folder).length < 3
+    setEditor({
+      action: 'folder', previous,
+      scope: choices.find(([id]) => id === preferred)?.[0] || choices[0]?.[0] || 'personal',
+      path: previous || (parent ? folder + '/' : '')
+    })
   }
   const commitEdit = async (remove = false) => {
     if (!editor) return
     const path = normalizePath(editor.path)
-    if (!remove && (!path || path.split('/').length > 2)) return toast('目录格式为「一级」或「一级/二级」')
+    if (!remove && !validPath(path)) return toast('请填写大类/领域/专题，最多三级、80 字，不能以 # 开头')
     const payload = remove ? { action: 'remove', scope: editor.scope, path: editor.previous } :
       { ...editor, path, tags: editor.tags?.split(/[,，、]/).map((s) => s.trim()).filter(Boolean) }
     if (await mutate(payload, remove ? '已移至未分类，保留全部卡片' : '已保存分类')) {
@@ -143,6 +151,7 @@ export function KnowledgeLibrary({ pool, project, tier = 'all' }: { pool: Card[]
     const count = scoped.filter((c) => matches(c, key)).length
     const droppable = !byStage && !key.startsWith('#') && !!key
     return <div key={key} className={`kl-node ${folder === key ? 'active' : ''} ${level ? 'child' : ''} ${drop === key && key ? 'drop' : ''}`}
+      style={{ paddingLeft: level * 16 }}
       onDragOver={(e) => { if (droppable) { e.preventDefault(); setDrop(key) } }}
       onDragLeave={() => setDrop('')}
       onDrop={async (e) => {
@@ -176,7 +185,7 @@ export function KnowledgeLibrary({ pool, project, tier = 'all' }: { pool: Card[]
       <div className="kl-copy">
         <div className="row wrap gap6">
           <span className={`pill ${label(c)}`}>{c.projectReference ? '项目引用' : project && c.tier === 'project' ? '项目专属' : TIER_LABELS[c.tier]}</span>
-          <span className="kl-path">{m.path.replace('/', '  /  ')}</span>
+          <span className="kl-path">{m.path.split('/').join('  /  ')}</span>
           <span className="subtle">{c.cardType} · {m.stage}</span>
           {!project && c.tier !== 'personal' && <span className="subtle">{owner(c)}</span>}
           {m.tags.map((t) => <button key={t} className="pill amber" onClick={() => { setPicked([]); setTag(t) }}>{t}</button>)}
@@ -257,7 +266,7 @@ export function KnowledgeLibrary({ pool, project, tier = 'all' }: { pool: Card[]
       if (!current?.productId) return <p className="card-pad subtle">请选择已关联产品的具体项目，再对照客户方案与产品标准。</p>
       const own = visible.filter((c) => c.tier === 'project' && c.projectId === current.id)
       const base = inherited.filter((c) => !meta(c).tags.includes('实施案例') && c.versionLabel !== '产品化建议' &&
-        (!folder || byStage || folder.startsWith('#') || root(meta(c).path) === root(folder)))
+        (!folder || byStage || folder.startsWith('#') || meta(c).path === domain(folder) || meta(c).path.startsWith(domain(folder) + '/')))
       return <div className="kl-block">
         <div className="between wrap gap8"><span className="subtle">同主题对照，定制差异不自动判为冲突。已排除实施案例和待评估建议。</span>
           <button className="btn soft sm" disabled={!base.length || !own.length} onClick={() => compose('compare', [...own, ...base])}>AI 分析差异</button>
@@ -303,7 +312,7 @@ export function KnowledgeLibrary({ pool, project, tier = 'all' }: { pool: Card[]
     <div className="kl-layout">
       <aside>
         <div className="tabs">
-          {['业务领域', '项目阶段'].map((t, i) => <button key={t} className={byStage === !!i ? 'on' : ''}
+          {['知识分类', '项目阶段'].map((t, i) => <button key={t} className={byStage === !!i ? 'on' : ''}
             onClick={() => { setByStage(!!i); choose(''); setOpened([]) }}>{t}</button>)}
         </div>
         {node('', '全部知识')}
@@ -317,11 +326,11 @@ export function KnowledgeLibrary({ pool, project, tier = 'all' }: { pool: Card[]
             <button className="btn ghost xs" title="新建分类" disabled={!scopeOptions.size} onClick={() => manage()}><FolderPlus size={15}/></button>
           </div>}
         </div>
-        {unique(names.map(root)).map((name) => {
-          const children = names.filter((s) => s.startsWith(name + '/'))
-          return <div key={name}>{node(name, name, 0, !!children.length)}
-            {opened.includes(name) && children.map((p) => node(p, p.slice(name.length + 1), 1))}
-          </div>
+        {names.map(key => {
+          if (byStage) return node(key, key)
+          const ancestors = prefixes(key).slice(0, -1)
+          if (ancestors.some(parent => !opened.includes(parent))) return null
+          return node(key, key.split('/').pop()!, ancestors.length, parents.has(key))
         })}
         {!byStage && !names.includes('未分类') && node('未分类', '未分类')}
         {!byStage && <p className="subtle kl-hint">可拖动卡片到目录中调整分类</p>}
@@ -374,7 +383,7 @@ export function KnowledgeLibrary({ pool, project, tier = 'all' }: { pool: Card[]
           <select value={editor.scope} onChange={(e) => setEditor({ ...editor, scope: e.target.value })}>
             {folderScopes(editor.previous).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
           </select></label>}
-        <label className="field"><span>分类路径 · 例如 补货计划/计算与执行</span>
+        <label className="field"><span>分类路径 · 大类/领域/专题（最多三级）</span>
           <input type="text" list="kl-paths" value={editor.path} onChange={(e) => setEditor({ ...editor, path: e.target.value })}/>
           <datalist id="kl-paths">{suggestions.map((p) => <option value={p} key={p}/>)}</datalist>
         </label>
