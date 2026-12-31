@@ -182,6 +182,7 @@ export const KeyDocsPanel: React.FC<{ projectId?: string; title?: string }> = ({
                   onClick={() => setModal({ type: 'docViewer', rawFileId: doc.id })}
                 >
                   <div className="row wrap gap6">
+                    {doc.referenced && <span className="pill cyan">仅引用 · 产品原件</span>}
                     <span className={`pill ${categoryPillCls(doc.docCategory)}`}>
                       {doc.docCategory || '核心文档'}
                     </span>

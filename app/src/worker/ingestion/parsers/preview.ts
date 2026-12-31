@@ -1,13 +1,12 @@
 import fs from 'fs'
 import path from 'path'
 import ExcelJS from 'exceljs'
-import JSZip from 'jszip'
+import { readPresentation, presentationText } from './presentation'
 import mammoth from 'mammoth'
 import type {
   DocumentRichPreview,
   PreviewSheetData,
-  PreviewSheetMerge,
-  PreviewSlideData
+  PreviewSheetMerge
 } from '../../../shared/types/domain'
 import { CODE_EXTENSIONS, decodeTextBufferSmart } from './index'
 
@@ -179,93 +178,10 @@ async function buildSpreadsheetPreview(absPath: string, ext: string): Promise<Do
   return { kind: 'spreadsheet', sheets }
 }
 
-function decodeXmlEntities(str: string): string {
-  return str
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-}
-
-function extractParagraphsFromXml(xml: string): string[] {
-  const paras: string[] = []
-  const pMatches = xml.match(/<a:p\b[\s\S]*?<\/a:p>/g) || []
-  for (const pm of pMatches) {
-    const texts = Array.from(pm.matchAll(/<a:t\b[^>]*>([\s\S]*?)<\/a:t>/g)).map((m) =>
-      decodeXmlEntities(m[1])
-    )
-    const joined = texts.join('').trim()
-    if (joined) paras.push(joined)
-  }
-  return paras
-}
-
-function extractTablesFromSlideXml(xml: string): string[][][] {
-  const tables: string[][][] = []
-  const tblMatches = xml.match(/<a:tbl\b[\s\S]*?<\/a:tbl>/g) || []
-  for (const tbl of tblMatches) {
-    const rows: string[][] = []
-    const trMatches = tbl.match(/<a:tr\b[\s\S]*?<\/a:tr>/g) || []
-    for (const tr of trMatches) {
-      const cells: string[] = []
-      const tcMatches = tr.match(/<a:tc\b[\s\S]*?<\/a:tc>/g) || []
-      for (const tc of tcMatches) {
-        const texts = Array.from(tc.matchAll(/<a:t\b[^>]*>([\s\S]*?)<\/a:t>/g)).map((m) =>
-          decodeXmlEntities(m[1])
-        )
-        cells.push(texts.join(' ').trim())
-      }
-      if (cells.length > 0) rows.push(cells)
-    }
-    if (rows.length > 0) tables.push(rows)
-  }
-  return tables
-}
-
-async function buildPptxPreview(absPath: string): Promise<DocumentRichPreview> {
-  const zip = await JSZip.loadAsync(fs.readFileSync(absPath))
-  const slideEntries = Object.keys(zip.files)
-    .filter((k) => /^ppt\/slides\/slide\d+\.xml$/i.test(k))
-    .sort((a, b) => {
-      const na = Number(a.match(/slide(\d+)\.xml/i)?.[1] || 0)
-      const nb = Number(b.match(/slide(\d+)\.xml/i)?.[1] || 0)
-      return na - nb
-    })
-
-  const slides: PreviewSlideData[] = []
-  for (let i = 0; i < slideEntries.length; i++) {
-    const entry = slideEntries[i]
-    const slideNum = Number(entry.match(/slide(\d+)\.xml/i)?.[1] || i + 1)
-    const xml = await zip.files[entry].async('string')
-    const tables = extractTablesFromSlideXml(xml)
-    const xmlWithoutTables = xml.replace(/<a:tbl\b[\s\S]*?<\/a:tbl>/g, '')
-    const paras = extractParagraphsFromXml(xmlWithoutTables)
-    const title = paras[0] || `第 ${slideNum} 页`
-    const bodyParas = paras.length > 1 ? paras.slice(1) : []
-
-    let notes = ''
-    const notesKey = `ppt/notesSlides/notesSlide${slideNum}.xml`
-    if (zip.files[notesKey]) {
-      const nXml = await zip.files[notesKey].async('string')
-      notes = extractParagraphsFromXml(nXml)
-        .filter((t) => !/^\d+$/.test(t))
-        .join('\n')
-    }
-
-    slides.push({
-      index: slideNum,
-      title,
-      paragraphs: bodyParas,
-      tables,
-      notes
-    })
-  }
-
-  return { kind: 'pptx', slides }
-}
-
-export async function buildDocumentRichPreview(absPath: string): Promise<DocumentRichPreview> {
+export async function buildDocumentRichPreview(
+  absPath: string,
+  indexed: { originAnchor: string; content: string }[] = []
+): Promise<DocumentRichPreview> {
   if (!absPath || !fs.existsSync(absPath)) {
     return {
       kind: 'fallback',
@@ -317,8 +233,17 @@ export async function buildDocumentRichPreview(absPath: string): Promise<Documen
       return await buildSpreadsheetPreview(absPath, ext)
     }
 
-    if (ext === '.pptx') {
-      return await buildPptxPreview(absPath)
+    if (ext === '.pptx' || ext === '.ppt') {
+      const { slides } = await readPresentation(absPath)
+      // Opening a preview never invokes OCR. Reuse only indexed text matching this visible page.
+      for (const chunk of indexed) {
+        const page = Number(chunk.originAnchor.match(/^P(\d+)\b/)?.[1])
+        const slide = slides[page - 1]
+        if (!slide || slide.hidden || !chunk.content.includes('【图片 OCR，待核实】')) continue
+        const ocr = chunk.content.split('【讲者备注，非正式承诺】')[0].split('【图片 OCR，待核实】').slice(1).map(t => t.trim())
+        if (presentationText({ ...slide, ocr }) === chunk.content) slide.ocr = ocr
+      }
+      return { kind: 'pptx', slides }
     }
 
     if (ext === '.md' || ext === '.markdown') {

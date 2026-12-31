@@ -14,6 +14,7 @@ import { PlanPage } from './pages/PlanPage'
 import { ProjectDetailPage, ProjectsPage } from './pages/ProjectsPage'
 import { StudioPage } from './pages/StudioPage'
 import { TemplatesPage } from './pages/TemplatesPage'
+import { useArchive, type ArchiveProgress } from './stores/archive'
 import { useAppStore } from './stores/appStore'
 
 export const App: React.FC = () => {
@@ -72,6 +73,10 @@ export const App: React.FC = () => {
 
     const unsubs = [
       window.zhixu.on(IPC_EVENTS.APP_SHORTCUT_TRIGGERED, () => toggleDrawer()),
+      window.zhixu.on(IPC_EVENTS.ARCHIVE_PROGRESS, (p) => {
+        const progress = p as ArchiveProgress
+        if (useArchive.getState().sourceId === progress.sourceId) useArchive.setState({progress})
+      }),
       window.zhixu.on(IPC_EVENTS.JOB_PROGRESS, (p) => {
         const prog = p as {
           jobType?: 'folder_scan' | 'card_extract'
@@ -82,7 +87,8 @@ export const App: React.FC = () => {
         }
         updateJobProgress(prog)
       }),
-      window.zhixu.on(IPC_EVENTS.KB_QUEUE_UPDATED, () => {
+      window.zhixu.on(IPC_EVENTS.KB_QUEUE_UPDATED, (event) => {
+        if ((event as {archive?:boolean})?.archive && useArchive.getState().busy) return
         bootstrap()
         toast('后台监听发现本地文档变更，目录编目已更新')
       }),

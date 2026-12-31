@@ -11,16 +11,29 @@ import {
   X
 } from 'lucide-react'
 import { useAppStore } from '../stores/appStore'
+import { useArchive } from '../stores/archive'
 import { useOrganization } from '../stores/organization'
 import { usePersonalExtraction } from '../stores/personalExtraction'
 
 export const JobProgressWidget: React.FC = () => (
   <div className="job-widget-wrap">
+    <ArchivePill />
     <SourceJob />
     <PersonalExtractionPill />
     <OrganizationPill />
   </div>
 )
+
+function ArchivePill() {
+  const { sourceId, busy, report, open, progress, error } = useArchive()
+  const { modal, sources } = useAppStore()
+  if (!sourceId || modal.type === 'archive' || !sources.some(s=>s.id === sourceId)) return null
+  const state = busy ? (progress ? progress.current + ' / ' + progress.total : '分析中')
+    : error ? '待重试' : report?.paused ? '已暂停' : '查看结果'
+  return <button className="job-pill" title={progress?.file} onClick={()=>open(sourceId)}>
+    {busy ? <Loader2 className="spin" size={14}/> : <FolderSearch size={14}/>} 智能归档 · {state}<ChevronUp size={14}/>
+  </button>
+}
 
 function OrganizationPill() {
   const job = useOrganization((s) => s.job)

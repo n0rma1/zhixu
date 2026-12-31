@@ -520,6 +520,7 @@ export async function runAssistantQuery(
   if (input.focusRawFileId) {
     const docFile = repos.kb.getCatalogedFileById(input.focusRawFileId)
     if (docFile) {
+      repos.kb.assertReadableVersion(docFile)
       let chunks = repos.kb.getFileChunksWithMeta(docFile.id)
       if (chunks.length === 0 && fs.existsSync(docFile.absPath)) {
         try {

@@ -509,8 +509,8 @@ const MarkdownRenderer: React.FC<{ text: string }> = ({ text }) => {
 }
 
 /* ==================== 5. PowerPoint (.pptx) Slide Deck Viewer ==================== */
-const PptxRenderer: React.FC<{ slides: PreviewSlideData[] }> = ({ slides }) => {
-  const [idx, setIdx] = useState(0)
+const PptxRenderer: React.FC<{ slides: PreviewSlideData[]; page: number }> = ({ slides, page }) => {
+  const [idx, setIdx] = useState(() => Math.max(0, slides.findIndex(s => s.index === page)))
   const slide = slides[idx] || slides[0]
   if (!slide) return <div className="notice">未检测到幻灯片页面。</div>
 
@@ -561,7 +561,9 @@ const PptxRenderer: React.FC<{ slides: PreviewSlideData[] }> = ({ slides }) => {
 
         <div className="doc-pptx-stage">
           <div className="doc-pptx-canvas">
-            <h3>{slide.title}</h3>
+            <h3>{slide.hidden && <span className="pill amber">隐藏页 · 仅预览</span>} {slide.title}</h3>
+            {slide.charts?.map((chart, i) => <p key={i}>图表 · {chart}</p>)}
+            {slide.ocr?.map((text, i) => <p key={i}>图片识别 · {text}</p>)}
             {slide.paragraphs.length > 0 && (
               <ul>
                 {slide.paragraphs.map((p, pi) => (
@@ -657,7 +659,7 @@ const CodeTextRenderer: React.FC<{ text: string; language: string }> = ({ text, 
 }
 
 /* ==================== Unified Open-Source Rich Document Viewer ==================== */
-export const DocumentViewer: React.FC<{ preview: DocumentRichPreview }> = ({ preview }) => {
+export const DocumentViewer: React.FC<{ preview: DocumentRichPreview; page?: number }> = ({ preview, page = 1 }) => {
   switch (preview.kind) {
     case 'docx':
       return <DocxRenderer binaryBase64={preview.binaryBase64} fallbackHtml={preview.fallbackHtml} />
@@ -668,7 +670,7 @@ export const DocumentViewer: React.FC<{ preview: DocumentRichPreview }> = ({ pre
     case 'markdown':
       return <MarkdownRenderer text={preview.text} />
     case 'pptx':
-      return <PptxRenderer slides={preview.slides} />
+      return <PptxRenderer slides={preview.slides} page={page} />
     case 'html':
       return <HtmlRenderer html={preview.html} />
     case 'code':

@@ -535,6 +535,12 @@
       box-shadow: var(--shadow-float); display: flex; flex-direction: column; overflow: hidden;
     }
     .modal.sm { width: 580px; }
+    .modal:has(#archiveDemo) { width: 1050px; font-family: Arial, "Microsoft YaHei", sans-serif; }
+    .arc-split { display:grid;grid-template-columns:minmax(0,1fr) 310px;gap:14px;align-items:start; }
+    .arc-split > * { max-height:44vh;overflow:auto;overflow-wrap:anywhere; }
+    .arc-split summary { cursor:pointer; }
+    .arc-split .sub-panel { flex-shrink:0; }
+    @media(max-width:760px){.arc-split { grid-template-columns:1fr; }}
     .modal-head {
       padding: 14px 20px; border-bottom: 1px solid var(--line);
       display: flex; align-items: center; justify-content: space-between; gap: 10px;
@@ -1247,8 +1253,8 @@
       clearTimeout(toastTimer);
       toastTimer = setTimeout(() => el.classList.remove('show'), 2700);
     }
-    const TIER_LABEL = { personal: '个人通用层', product: '产品标准层', project: '项目客户层' };
-    const TIER_CLS = { personal: 'brand', product: 'info', project: 'good' };
+    const TIER_LABEL = { mixed:'混合工作目录', personal: '个人通用层', product: '产品标准层', project: '项目客户层' };
+    const TIER_CLS = { mixed:'brand', personal: 'brand', product: 'info', project: 'good' };
     const MODE_LABEL = { doc: '文档', table: '表格', ppt: 'PPT演示', proto: '原型', gantt: '甘特' };
     const MODE_CLS = { doc: 'neutral', table: 'good', ppt: 'brand', proto: 'info', gantt: 'amber' };
     const TODO_SRC = { conflict: '知识冲突', deliverable: '交付物待确认', qa: '自动质检', meeting: '会议纪要', manual: '手工新建' };
@@ -1400,8 +1406,13 @@
         `)
       }
 
+      if(STATE.archiveJob?.archive?.minimized){
+        const a=STATE.archiveJob.archive;
+        parts.push(`<button class="job-pill" id="arcResume">智能归档 · ${a.running?'扫描中':a.paused?'已暂停':'待确认'} ▴</button>`);
+      }
       if (STATE.catalogJob) parts.push('<button class="job-pill" id="libResume">AI 智能整理 · ' + (STATE.catalogJob.status === 'done' ? '待确认' : STATE.catalogJob.status === 'running' ? '整理中' : '待开始') + ' ▴</button>')
       wrap.innerHTML = parts.join('')
+      $('#arcResume')?.addEventListener('click',()=>demoArchiveOpen(STATE.archiveJob.id));
       $('#libResume')?.addEventListener('click',()=>libOrganize([]))
       $('#btnToggleJob')?.addEventListener('click', () => { job.panelOpen = !job.panelOpen; renderJobWidget(); })
       $('#btnMinJob')?.addEventListener('click', () => { job.panelOpen = false; renderJobWidget(); })
@@ -2498,7 +2509,7 @@
     function renderKeyDocsBox(projectId, customTitle, productId) {
       const scoped = STATE.keyDocs.filter(d => {
         if (!projectId) return true
-        if (d.projectId === projectId) return true
+        if (d.projectId === projectId || d.refs?.includes('project:'+projectId)) return true
         if (productId && d.productId === productId) return true
         return false
       })
@@ -2522,7 +2533,7 @@
                   <div class="row wrap">
                     <span class="badge brand">${kd.category}</span>
                     ${productId ? `<span class="badge ${kd.projectId ? 'good' : 'info'}">${kd.projectId ? '项目专属' : '产品标准层'}</span>` : ''}
-                    <b>${kd.name}</b><span class="ct-sub">价值分 ${kd.score}</span><span class="badge good">已归纳 ${kd.cardCount} 卡</span>
+                    ${projectId && kd.refs?.includes('project:'+projectId)?'<span class="badge info">仅引用</span>':''}<b>${kd.name}</b><span class="ct-sub">价值分 ${kd.score}</span><span class="badge good">已归纳 ${kd.cardCount} 卡</span>
                   </div>
                   <div class="mono ct-sub">${kd.relPath} · ${kd.reason}</div>
                 </div>
@@ -2602,7 +2613,7 @@
 
     function renderKbSourcesAndLinkage() {
       const topo = {
-        col1: STATE.sources.map(s => ({ id: s.id, title: s.name, sub: `${s.rootPath}`, badge: TIER_LABEL[s.tier], links: s.tier === 'project' ? ['c1', 'c4', 'd-spec', 't2'] : s.tier === 'product' ? ['c2', 'd-est', 'd-ppt', 't4'] : ['c3', 'd-est', 'd-spec'] })),
+        col1: STATE.sources.map(s => ({ id: s.id, title: s.name, sub: `${s.rootPath}`, badge: TIER_LABEL[s.tier], links: s.tier === 'mixed' ? [] : s.tier === 'project' ? ['c1', 'c4', 'd-spec', 't2'] : s.tier === 'product' ? ['c2', 'd-est', 'd-ppt', 't4'] : ['c3', 'd-est', 'd-spec'] })),
         col2: [
           { id: 'c1', title: '单据分级审批阈值', sub: '项目客户层 · 1 处口径差异', badge: '项目层', links: ['src-1', 'd-spec', 't2'] },
           { id: 'c2', title: 'V4.2 多级流程配置引擎', sub: '产品标准层 · 被引用 6 次', badge: '产品层', links: ['src-2', 'd-est', 'd-ppt', 't4'] },
@@ -2636,7 +2647,7 @@
 
       return `
         <div class="notice brand between wrap">
-          <span><strong>两阶段自动归纳工作流（资料不搬家 · 零碎片逐条确认）：</strong>挂载目录先做智能编目与防噪音分级（自动过滤原始 CSV/纯链接），产品目录下的实施资料仅作引用。自动复用重复知识，新增结论入库，规则冲突提交裁决。</span>
+          <span><strong>本地编目 → 智能归档 → 提炼知识</strong>　混合工作目录可匹配多个空间、发现新项目，演示稿按章节提炼。挂载目录先做智能编目与防噪音分级（自动过滤原始 CSV/纯链接），产品目录下的实施资料仅作引用。自动复用重复知识，新增结论入库，规则冲突提交裁决。</span>
           <button class="btn-primary btn-sm" id="btnMountDirCard">+ 添加本地目录</button>
         </div>
 
@@ -2653,7 +2664,7 @@
                 <div class="mono ct-sub">${s.rootPath}</div>
                 <div class="row wrap" style="gap:5px;">
                   <span class="badge neutral">Word ${s.stats.docx}</span>
-                  <span class="badge neutral">Excel ${s.stats.xlsx}</span>
+                  <span class="badge neutral">Excel ${s.stats.xlsx}</span><span class="badge neutral">PPT ${s.stats.pptx||0}</span>
                   <span class="badge neutral">PDF ${s.stats.pdf}</span>
                   <span class="badge neutral">MD ${s.stats.md}</span>
                   <span class="badge neutral">TXT ${s.stats.txt}</span>
@@ -2662,8 +2673,12 @@
                 </div>
               </div>
               <div class="row wrap">
+                ${s.tier==='mixed'?`<button class="btn-primary btn-sm" data-archive="${s.id}">智能归档工作台</button>
+                  <button class="btn-ghost btn-sm" data-arc-sync="${s.id}">增量扫描</button>`:`
                 <button class="btn-primary btn-sm" data-src-curate="${s.id}">✦ 整理与提炼工作流</button>
+                <button class="btn-ghost btn-sm" data-ppt-scan="${s.id}">补扫 PPT</button>
                 <button class="btn-ghost btn-sm" data-src-sync="${s.id}">⟳ 刷新目录编目</button>
+                <button class="btn-ghost btn-sm" data-arc-enable="${s.id}">启用智能归档</button>`}
                 <button class="btn-danger btn-sm" data-src-del="${s.id}">移除挂载</button>
               </div>
             </div>
@@ -2897,9 +2912,10 @@
         const hasProduct = c.tier === 'project' && STATE.projects.some(p => p.id === c.projectId && p.productId);
         d.innerHTML = `<summary style="cursor:pointer"><span class="badge brand">${libEscape(libPath(c))}</span> ${libEscape(c.title)}
           <span class="ct-sub">${libEscape(libStage(c))} · ${libEscape(c.labels || c.cardType)}</span></summary>
-          <div class="row wrap"><button class="btn-ghost btn-xs" data-star>${c.favorite?'★ 取消收藏':'☆ 收藏'}</button>
+          <div class="row wrap">${c.demoDoc&&STATE.keyDocs.some(k=>k.id===c.demoDoc)?`<button class="btn-ghost btn-xs" data-demo-origin>查看原文 · ${libEscape(c.originLabel)}</button>`:''}<button class="btn-ghost btn-xs" data-star>${c.favorite?'★ 取消收藏':'☆ 收藏'}</button>
           <button class="btn-ghost btn-xs" data-edit>分类与标签</button>${hasProduct?'<button class="btn-ghost btn-xs" data-product>沉淀至产品层</button>':''}</div>`;
         el.before(d); d.append(el);
+        $('[data-demo-origin]',d)?.addEventListener('click',()=>openDocViewerModal(c.demoDoc,c.demoPage));
         $('[data-star]',d).onclick = () => { c.favorite = !c.favorite; render(); };
         $('[data-edit]',d).onclick = () => libEditor([c]);
         $('[data-product]',d)?.addEventListener('click',()=>libCompose([c],true));
@@ -3225,6 +3241,23 @@
       $('#btnMountDirTop')?.addEventListener('click', () => openFolderScanModal());
       $('#btnMountDirCard')?.addEventListener('click', () => openFolderScanModal());
       $$('[data-lnode]').forEach(el => el.addEventListener('click', () => { STATE.selectedLinkId = el.dataset.lnode; render(); }));
+      $$('[data-archive]').forEach(b=>b.onclick=()=>demoArchiveOpen(b.dataset.archive));
+      $$('[data-arc-sync]').forEach(b=>b.onclick=()=>demoArchiveOpen(b.dataset.arcSync,true));
+      $$('[data-ppt-scan]').forEach(b=>b.onclick=()=>{
+        const src=STATE.sources.find(s=>s.id===b.dataset.pptScan);
+        demoPptScan(src,true);render();openCurateSourceModal(src.id,true);
+      });
+      $$('[data-arc-enable]').forEach(b=>b.onclick=()=>{
+        const src=STATE.sources.find(s=>s.id===b.dataset.arcEnable);
+        openModal('智能归档','启用混合目录归档','保留已有资料归属，仅将新增资料交给本机规则分析。可在设置中开启模型辅助。','<button class="btn-ghost" id="mCan">取消</button><button class="btn-primary" id="mOk">确认启用</button>',true);
+        $('#mCan').onclick=closeModal;$('#mOk').onclick=()=>{
+          src.tier='mixed';src.projectId=null;src.productId=null;
+          src.options={...policyDefaults(),useAi:false};
+          src.archive=archiveDemo(src);
+          src.archive.files.push(...(src.presentations||[]).map(r=>({...r,status:'匹配已有',reason:'沿用原归属',refs:[]})));
+          render();demoArchiveOpen(src.id,true)
+        };
+      });
       $$('[data-src-curate]').forEach(b => b.addEventListener('click', () => openCurateSourceModal(b.dataset.srcCurate)));
       $$('[data-src-sync]').forEach(b => b.addEventListener('click', () => {
         const src = STATE.sources.find(x => x.id === b.dataset.srcSync);
@@ -3237,6 +3270,8 @@
         render(); showToast('编目刷新完成（0 Token），可点击右下角进度胶囊查看详情');
       }));
       $$('[data-src-del]').forEach(b => b.addEventListener('click', () => {
+        if(STATE.archiveJob?.id===b.dataset.srcDel)STATE.archiveJob=null;
+        STATE.keyDocs=STATE.keyDocs.filter(k=>k.sourceId!==b.dataset.srcDel);
         STATE.sources = STATE.sources.filter(s => s.id !== b.dataset.srcDel);
         render(); showToast('已移除目录挂载（本地原文件不受影响）');
       }));
@@ -3409,7 +3444,10 @@
       $('#mFoot').innerHTML = footHtml;
       $('#modalMask').classList.add('open');
     }
-    function closeModal() { $('#modalMask').classList.remove('open'); }
+    function closeModal() {
+      if($('#archiveDemo')&&STATE.archiveJob?.archive?.running)STATE.archiveJob.archive.minimized=true;
+      $('#modalMask').classList.remove('open');renderJobWidget();
+    }
 
     // 1. 新建项目弹窗（支持新建产品线 + 6 色标识色）
     function openNewProjectModal() {
@@ -3469,23 +3507,330 @@
       draw();
     }
 
+
+    // 模拟本地资料，变化只存在于本页内存。
+    const archivePolicies = {
+      useAi:'使用知识提炼模型辅助识别（相对路径与正文摘要）',
+      autoMatch:'高可信匹配自动归档', autoCreate:'高可信新空间自动创建',
+      autoExtract:'自动提炼已归档关键文档', pptOcr:'识别 PPT 图片文字'
+    };
+    const policyDefaults = () => ({useAi:true,autoMatch:true,autoCreate:false,autoExtract:false,pptOcr:false});
+    const policyHtml = config => Object.entries(archivePolicies).map(([key,title]) =>
+      `<label class="switch"><input type="checkbox" data-arc-cfg="${key}" ${config[key]?'checked':''}> ${title}</label>`).join('');
+    const bindPolicies = config => $$('[data-arc-cfg]').forEach(el => el.onchange = () => {config[el.dataset.arcCfg] = el.checked});
+    function demoDestinations() {
+      return Object.fromEntries([
+        ...STATE.products.map(p => ['product:'+p.id, '产品标准 · '+p.name]),
+        ...STATE.projects.map(p => ['project:'+p.id,p.line+' · '+p.name]),
+        ['personal','个人通用层']
+      ]);
+    }
+    function demoDocument(src, row, extract) {
+      const id=src.id+'-'+row.id;
+      const [tier, target]=row.owner.split(':');
+      const scope={tier, productId:tier==='product'?target:null,projectId:tier==='project'?target:null};
+      const ppt=/\.pptx?$/i.test(row.path);
+      const slides=[
+        {anchor:'P1 · 封面',content:row.path.split('/').pop()},
+        {anchor:'P2 · 需求预测',content:'滚动预测按周更新，并与原始提报数据分别保留。',note:'区分提报与算法预测的来源。'},
+        {anchor:'P3 · 采纳率趋势',content:'图表 · 一季度 76%，二季度 84%。示例数据不作为客户承诺。'},
+        {anchor:'P4 · 补货规则',content:'补货建议需核对在途数量与安全库存，人工修订须保留原因。'},
+        {anchor:'P5 · 操作流程',content:src.options?.pptOcr?'图片识别 · 导入、校验、提交、复核。':'图片页尚未识别。可启用本地 OCR 后重新扫描。'},
+        {anchor:'P6 · 内部草案',content:'仅供预览，隐藏页不参与提炼。',hidden:true}
+      ];
+      const chunks=ppt?slides:[{anchor:'§1 · 工作范围',content:row.reason}];
+      let doc=STATE.keyDocs.find(d=>d.id===id);
+      if (!doc) {
+        doc={id, sourceId:src.id, category:ppt?'蓝图方案':'需求规格', name:row.path.split('/').pop(),
+          relPath:row.path,score:91,reason:ppt?'演示稿 · 按章节归纳，保留页码':'明确说明项目范围',cardCount:0};
+        STATE.keyDocs.unshift(doc);
+      }
+      if(doc.owner && doc.owner!==row.owner) STATE.cards=STATE.cards.filter(c=>c.demoDoc!==id);
+      Object.assign(doc,scope,{chunks,ppt,owner:row.owner,refs:row.refs || []});
+      let added=0;
+      for(const page of (extract ? (ppt?[1,3]:[0]) : [])){
+        const part=chunks[page];
+        if(STATE.cards.some(c=>c.demoDoc===id && c.demoPage===page))continue;
+        const duplicate=STATE.cards.find(c=>c.demoDoc && c.tier===tier && c.productId===scope.productId && c.projectId===scope.projectId && c.content===part.content);
+        if(duplicate)continue;
+        STATE.cards.unshift({id:'card-'+id+'-'+page,...scope,cardType:'业务规则',demoDoc:id,demoPage:page,
+          title:ppt?part.anchor.split(' · ')[1]:doc.name,content:part.content,usedCount:0,
+          originLabel:doc.name+' · '+part.anchor,versionLabel:'AI 自动归纳'});
+        added++;
+      }
+      doc.cardCount=STATE.cards.filter(c=>c.demoDoc===id).length;
+      return added;
+    }
+    function demoPptScan(src,ocr) {
+      src.options ||= policyDefaults();
+      if(ocr)src.options.pptOcr=true;
+      const owner=src.tier==='project'?'project:'+src.projectId:src.tier==='product'?'product:'+src.productId:'personal';
+      src.stats.pptx=2;
+      src.presentations=['方案/需求预测与补货蓝图.pptx','历史资料/业务培训.ppt'].map((path,i)=>({id:'slides'+i,path,owner}));
+      src.presentations.forEach(row=>demoDocument(src,row,false));
+    }
+    function showDemoSlide(kd, page=0) {
+      const slide=kd.chunks[page];
+      openModal('PPT 预览 · 模拟',kd.name,`
+        <div class="between wrap"><span>${page+1} / ${kd.chunks.length} 页 · ${kd.relPath}</span>
+        <div class="row"><button id="deckPrev" class="btn-ghost btn-sm" ${page?'':'disabled'}>上一页</button>
+        <button id="deckNext" class="btn-ghost btn-sm" ${page===kd.chunks.length-1?'disabled':''}>下一页</button></div></div>
+        <div class="row wrap">${kd.chunks.map((p,i)=>`<button class="rtag ${i===page?'active':''}" data-deck-page="${i}">P${i+1}${p.hidden?' · 隐藏':''}</button>`).join('')}</div>
+        <div style="aspect-ratio:16/9;padding:7%;background:#f2f5fd;color:#192847;border-radius:10px;box-shadow:inset 0 4px #6c5ce7;">
+          <h2>${slide.anchor}</h2><p style="font-size:17px;margin:24px 0">${slide.content}</p>
+          ${page===2?'<div style="background:#ccd7ff;width:76%;margin:7px;padding:5px;">76%</div><div style="background:#a3b2ff;width:84%;margin:7px;padding:5px;">84%</div>':''}
+        </div>
+        ${slide.note?`<div class="notice">讲者备注 · ${slide.note}</div>`:''}
+        <span class="ct-sub">按章节提炼整份演示稿。保留原始页码，备注仅作辅助依据，隐藏页仅供预览。</span>`,`
+        <button class="btn-ghost" id="mCan">关闭</button>
+        <button class="btn-primary" id="deckExtract">精炼为知识卡片</button>`);
+      $('#mCan').onclick=closeModal;
+      $('#deckPrev').onclick=()=>showDemoSlide(kd,page-1);
+      $('#deckNext').onclick=()=>showDemoSlide(kd,page+1);
+      $$('[data-deck-page]').forEach(b=>b.onclick=()=>showDemoSlide(kd,+b.dataset.deckPage));
+      $('#deckExtract').onclick=()=>{
+        const src=STATE.sources.find(s=>s.id===kd.sourceId);
+        const file=(src?.archive?.files||src?.presentations||[]).find(r=>src.id+'-'+r.id===kd.id);
+        if(!file?.owner)return showToast('请先确认文件归属');
+        const n=demoDocument(src,file,true);
+        closeModal();STATE.view='knowledge';STATE.kbSubTab='cards';STATE.cardTierFilter='all';STATE.catalogFilter='';render();
+        showToast(n?'新增 '+n+' 条，点击知识卡片中的页码查看原页':'已复用原有提炼结果');
+      };
+    }
+
+    function archiveDemo(src) {
+      const files=[
+        ['产品/需求预测与补货蓝图.pptx','匹配已有','product:prod-1','封面与已登记标准产品 V4.2 完整匹配。'],
+        ['售前/B 项目交流方案.ppt','匹配已有','project:p2','客户 B 与商机范围一致，报价仅供售前参考。'],
+        ['交付/A 项目需求规格.docx','匹配已有','project:p1','项目编号和交付阶段与现有档案一致。'],
+        ['交付/B 项目二期/实施蓝图.pptx','建议新建','','项目已签约，多份交付资料与原售前项目范围一致。'],
+        ['交付/B 项目二期/验收标准.docx','建议新建','','单独的二期交付范围，建议建立新交付空间。'],
+        ['交流/华南门店需求调研.docx','持续观察','','暂时只有一份调研资料，待积累。'],
+        ['其他/行业报告.pdf','待确认','','提及多个客户案例，无法唯一确定归属。'],
+        ['交付/独立挂载/合同.docx','独立挂载','','该子目录已绑定独立项目，不重复处理。'],
+        ['其他/加密方案.ppt','异常','','文件已加密，解锁后可重试。'],
+        ['产品/历史副本.pptx','匹配已有','product:prod-1','与产品蓝图内容相同，同空间仅关联来源。']
+      ].map(([path,status,target,reason],i)=>({path,status,target,reason,id:'arc-'+i,refs:[],locked:false,duplicate:i===0||i===9}));
+      for (const [index,title] of ['启动会.pptx','需求确认.docx','测试验收.docx'].entries()) {
+        files.push({id:'established-'+index,path:'交付/华东制造/'+title,status:'建议新建',target:'',refs:[],locked:false,
+          reason:'华东制造仓储升级项目编号一致，已覆盖启动、需求与验收阶段。',mature:true});
+      }
+      return {files,history:[],selected:[],pane:'归档建议',filter:'全部',folder:'',mode:'各自归档',options:src.options||policyDefaults(),open:[],search:''};
+    }
+    function demoArchiveOpen(id, scan=false) {
+      const src=STATE.sources.find(s=>s.id===id);
+      if(!src)return;
+      const a=src.archive ||= archiveDemo(src);
+      const aliases=STATE.demoAliases ||= {};
+      const esc=libEscape;
+      STATE.archiveJob=src; a.minimized=false;
+      const opts=(items,value)=>Object.entries(items).map(([k,n])=>`<option value="${esc(k)}" ${k===value?'selected':''}>${esc(n)}</option>`).join('');
+      const eligible=r=>!['独立挂载','异常'].includes(r.status);
+      const model=()=>a.options.useAi?'模型与本地证据':'本地规则';
+      const selected=()=>a.files.filter(r=>a.selected.includes(r.id)&&eligible(r));
+      function setMode(mode,first){
+        a.mode=mode;a.alias='';a.lock='';a.destination=mode==='指定空间'?(first?.owner||first?.target||''):'';
+        if(mode==='新建空间'){
+          if(first?.mature){
+            a.draft={name:'华东制造 · 仓储升级',line:'交付实施',client:'华东制造',scope:'仓储升级',status:'待核实',risks:'核实验收记录',stage:4,productId:'',handoffId:''};return;
+          }
+          const isDelivery=first?.status==='建议新建';
+          a.draft={name:isDelivery?'B 项目二期 · 交付实施':'',line:isDelivery?'交付实施':'售前',
+            client:isDelivery?'客户 B':'',scope:isDelivery?'门店补货实施与验收':'',status:'待核实',
+            risks:'核对交付范围与时间',stage:0,productId:isDelivery?'prod-1':'',handoffId:isDelivery?'p2':''};
+        }
+      }
+      function reset(){a.selected=[];setMode('各自归档');}
+      function commit(list,extract,automatic=false){
+        const d=a.draft;
+        let target=a.destination;
+        const refs=a.mode==='仅引用';
+        if(!list.length)return false;
+        if(list.some(r=>r.locked && !refs && a.mode!=='各自归档' && r.owner!==target)){
+          showToast('请先在原空间解除锁定');return false;
+        }
+        if(a.mode==='新建空间'){
+          if(!d.name.trim()||STATE.projects.some(p=>p.name===esc(d.name.trim()))){showToast('请核对空间名称，避免重名');return false;}
+          if(d.line==='产品'&&!d.productId){
+            d.productId='prod-'+Date.now();
+            STATE.products.push({id:d.productId,name:esc(d.name.trim())});
+          }
+          const p={id:'proj-'+Date.now(),name:esc(d.name.trim()),line:d.line,color:'#6c5ce7',
+            productId:d.productId||null,productName:STATE.products.find(p=>p.id===d.productId)?.name,
+            stageIdx:+d.stage,description:esc(d.scope),profile:{client:esc(d.client),sponsor:'待核实',scope:esc(d.scope),status:esc(d.status),risks:esc(d.risks)}};
+          const pre=STATE.projects.find(p=>p.id===d.handoffId);
+          if(pre)p.description+=' · 承接售前《'+pre.name+'》';
+          STATE.projects.unshift(p);
+          target=d.line==='产品'?'product:'+d.productId:'project:'+p.id;
+        } else if(a.mode==='各自归档'?list.some(r=>!r.owner&&!r.target):!target){
+          showToast('请指定空间或核对新空间档案');return false;
+        }
+        const alias=(a.alias||'').trim();
+        if(alias && Object.hasOwn(aliases,alias) && aliases[alias]!==target){showToast('该别名已关联其他空间');return false;}
+        const ids=list.map(r=>src.id+'-'+r.id);
+        const before={ids,files:structuredClone(list),docs:structuredClone(STATE.keyDocs.filter(k=>ids.includes(k.id))),
+          cards:structuredClone(STATE.cards.filter(c=>ids.includes(c.demoDoc))),alias:alias&&!Object.hasOwn(aliases,alias)?alias:''};
+        if(alias)Object.defineProperty(aliases,alias,{value:target,enumerable:true,configurable:true});
+        let added=0;
+        list.forEach(r=>{
+          if(refs)r.refs=[...new Set([...r.refs,target])];
+          else {
+            if(r.owner&&target&&target!==r.owner)r.refs=[];
+            r.owner=target||r.owner||r.target;
+            if(a.lock)r.locked=a.lock==='lock';
+          }
+          added+=demoDocument(src,r,extract&&!refs);
+        });
+        a.message=(automatic?'自动':'手动')+(refs?'引用':'归档')+' '+list.length+' 份 · 新增 '+added+' 张知识卡';
+        a.history.unshift({before,message:a.message,time:new Date().toLocaleString()});
+        reset();return true;
+      }
+      function scanFiles(){
+        a.running=true;a.paused=false;reset();draw();renderJobWidget();
+        clearTimeout(a.timer);
+        a.timer=setTimeout(()=>{
+          if(!a.running || !STATE.sources.includes(src))return;
+          a.running=false;
+          const hits=a.files.filter(r=>r.status==='匹配已有'&&!r.owner);
+          a.selected=hits.map(r=>r.id);
+          a.message=model()+'已完成归属识别。';
+          if(a.options.autoMatch&&hits.length)commit(hits,a.options.autoExtract,true);
+          if(a.options.autoCreate){
+            const materials=a.files.filter(r=>r.mature&&!r.owner);
+            if(materials.length){setMode('新建空间',materials[0]);commit(materials,a.options.autoExtract,true);}
+            a.message+=' 涉及售前承接的项目保留草稿。';
+          }
+          if(a.options.autoExtract)a.files.filter(r=>r.owner).forEach(r=>demoDocument(src,r,true));
+          render();if(!a.minimized&&STATE.archiveJob===src&&$('#archiveDemo')&&$('#modalMask').classList.contains('open'))draw();
+          renderJobWidget();
+        },1500);
+      }
+
+
+      function draw(){
+        const names=demoDestinations(), list=selected(), d=a.draft;
+        const status=r=>r.owner?'已归档':r.status;
+        const match=(r,t)=>t==='全部'||status(r)===t||(t==='重复文件'&&r.duplicate)||(t==='引用关联'&&(r.refs.length||r.status==='独立挂载'));
+        const filtered=a.files.filter(r=>(!a.folder||r.path.startsWith(a.folder+'/'))&&[r.path,r.reason,names[r.owner||r.target]].join(' ').includes(a.search));
+        const shown=filtered.filter(r=>match(r,a.filter));
+        const groups=[...new Set(shown.map(r=>status(r)+'|'+(r.owner||r.target||(r.mature?'mature':''))))].map(k=>shown.filter(r=>status(r)+'|'+(r.owner||r.target||(r.mature?'mature':''))===k));
+        const refs=a.mode==='仅引用';
+        const targets=refs?Object.fromEntries(STATE.projects.filter(p=>p.productId&&list.every(r=>r.owner==='product:'+p.productId&&!r.refs.includes('project:'+p.id))).map(p=>['project:'+p.id,p.name])):names;
+        const pane=a.pane;
+        const folders=[...new Set(a.files.flatMap(r=>r.path.split('/').slice(0,-1).map((_,i,parts)=>parts.slice(0,i+1).join('/'))))];
+        let html=`<div id="archiveDemo" class="between wrap">
+          <div class="seg">${['归档建议','设置','记录'].map(t=>`<button data-apane="${t}" class="${pane===t?'active':''}">${t}</button>`).join('')}</div>
+          <button class="btn-ghost" id="arcMin">⌄ 收起</button></div>`;
+        if(a.running||a.paused)html+=`<div class="notice brand between">${a.running?'正在编目并核对已有空间…':'任务已暂停，原有结果已保留'}<button id="arcPause" class="btn-ghost">${a.running?'暂停':'继续处理'}</button></div>`;
+        else {
+          if(a.message)html+=`<div class="notice brand">${esc(a.message)}</div>`;
+          if(pane==='设置'){
+            a.form ||= {...a.options};
+            html+=`<b>本目录的处理策略</b>${policyHtml(a.form)}
+              <button class="btn-primary" id="arcSave">保存设置</button>
+              <b>跨目录共享别名</b>${Object.keys(aliases).map(alias=>`<div class="between">${esc(alias)}　${names[aliases[alias]]}<button class="btn-ghost" data-forget="${esc(alias)}">移除</button></div>`).join('')||'在「指定空间」中记住简称，供后续匹配。'}`;
+          }else if(pane==='记录')html+=`<div class="notice">撤销恢复原归属及知识记录，保留新建空间。</div>${a.history.map((h,i)=>`<div class="between">${h.time} · ${esc(h.message)} ${!i?'<button class="btn-ghost" id="arcUndo">撤销上次归档</button>':''}</div>`).join('')||'暂无归档记录'}`;
+          else html+=`<div class="between"><span>${a.files.length} 份资料 · ${a.files.filter(eligible).length} 份关键文档 · ${a.files.filter(r=>/\.pptx?$/i.test(r.path)).length} 份 PPT · ${model()}</span>
+            <button class="btn-ghost btn-sm" id="arcScan">重新扫描</button></div>
+            <div class="grid-2"><input class="inp" value="${esc(a.search)}" id="arcSearch" placeholder="搜索文件、空间、依据，按回车筛选">
+              <select class="sel" id="arcFolder"><option value="">全部子目录</option>${opts(Object.fromEntries(folders.map(f=>[f,f])),a.folder)}</select></div>
+            <div class="row wrap">${['全部','匹配已有','建议新建','持续观察','待确认','已归档','引用关联','重复文件','异常'].map(t=>`<button data-afilter="${t}" class="rtag ${t===a.filter?'active':''}">${t} ${filtered.filter(r=>match(r,t)).length}</button>`).join('')}</div>
+            <div class="arc-split"><div class="stack">
+            <div class="row"><button class="btn-ghost btn-xs" id="arcAll">全选当前筛选</button><button class="btn-ghost btn-xs" id="arcClear">清空</button></div>
+            ${groups.map((files,i)=>{
+              const r=files[0], title=names[r.owner||r.target]||(r.mature?'华东制造 · 仓储升级':'')||({'建议新建':'B 项目二期 · 交付实施','持续观察':'华南门店调研','独立挂载':'由子目录管理','异常':'无法解析'})[r.status]||'未确定空间';
+              return `<section class="sub-panel"><div class="row wrap">
+                <input type="checkbox" aria-label="选择整组" data-ag="${i}" ${files.every(f=>a.selected.includes(f.id))?'checked':''} ${eligible(r)?'':'disabled'}>
+                <strong>${title} · ${files.length} 份</strong><span class="badge brand">${status(r)}</span>
+                ${eligible(r)?`<button class="btn-ghost btn-xs" data-aedit="${i}">${['建议新建','持续观察'].includes(status(r))?'预览档案':'调整归属'}</button>`:r.status==='异常'?'<button class="btn-ghost btn-xs" id="arcRetry">模拟解锁后重试</button>':''}
+              </div>${files.map(f=>`<div class="row">
+                <input type="checkbox" aria-label="选择 ${f.path}" data-af="${f.id}" ${a.selected.includes(f.id)?'checked':''} ${eligible(f)?'':'disabled'}>
+                <details><summary>${f.path} ${f.locked?' · 已锁定':''}</summary>
+                  <span class="ct-sub">判断依据　${f.reason} ${f.refs.length?' · 被引用于 '+f.refs.map(t=>names[t]).join('、'):''}</span></details></div>`).join('')}</section>`;
+            }).join('')||'没有匹配资料'}</div>
+            <aside class="sub-panel stack"><strong>批量处理 · ${list.length} 份</strong>
+              ${list.length?`<div class="row wrap">${['各自归档','指定空间','新建空间','仅引用'].map(t=>`<button class="rtag ${a.mode===t?'active':''}" data-amode="${t}">${t}</button>`).join('')}</div>
+              ${a.mode==='各自归档'?'保留原归属或接受已有空间匹配。新空间请先核对档案。':a.mode==='新建空间'?`
+                  <label>新空间名称<input class="inp" data-ad="name" value="${esc(d.name)}"></label>
+                  <label>工作类型<select class="sel" id="arcLine">${opts({'交付实施':'交付实施','售前':'售前','产品':'产品'},d.line)}</select></label>
+                  <label>阶段<select class="sel" data-ad="stage">${opts(PLAYBOOKS[d.line].map(n=>n.name),String(d.stage))}</select></label>
+                  <label>关联产品<select class="sel" data-ad="productId"><option value="">${d.line==='产品'?'创建同名产品':'暂不关联'}</option>${opts(Object.fromEntries(STATE.products.map(p=>[p.id,p.name])),d.productId)}</select></label>
+                  ${d.line==='交付实施'?`<label>承接售前项目<select class="sel" data-ad="handoffId"><option value="">暂无依据</option>${opts(Object.fromEntries(STATE.projects.filter(p=>p.line==='售前').map(p=>[p.id,p.name])),d.handoffId)}</select></label>`:''}
+                  ${Object.entries({client:'客户',scope:'范围',status:'状态',risks:'风险'}).map(([k,label])=>`<label>${label}<input class="inp" data-ad="${k}" value="${esc(d[k])}"></label>`).join('')}`:
+                  `<select id="arcTarget" class="sel"><option value="">选择目标空间</option>${opts(targets,a.destination)}</select>
+                  ${refs?'限已归档的产品标准资料，仅关联同产品项目。':`<label>空间别名（可选）<input class="inp" id="arcAlias" value="${esc(a.alias)}"></label>`}`}
+              ${refs?'':`<select id="arcLock" class="sel">${opts({'':'保持锁定状态',lock:'锁定归属',unlock:'解除锁定'},a.lock)}</select>`}
+              <p class="ct-sub">判断依据 · ${list[0].reason}</p>`:'选中整组资料或单份文件，可指定归属、拆分或合并到同一空间。'}
+            </aside></div>`;
+        }
+        openModal('模拟归档','AI 智能归档 · '+src.name,html,`<span class="ct-sub">本页模拟 · 文件不移动 · 未确定归属不入库</span>
+          ${!a.running&&!a.paused&&pane==='归档建议'?`<div class="row"><button class="btn-ghost" id="arcApply" ${list.length?'':'disabled'}>${refs?'确认引用':'仅确认归档'}</button>
+          ${refs?'':`<button class="btn-primary" id="arcExtract" ${list.length?'':'disabled'}>确认归档并提炼</button>`}</div>`:''}`);
+        const bind=(key,fn)=>{const el=$('#'+key);if(el)el.onclick=fn;};
+        const all=(attr,fn)=>$$('['+attr+']').forEach(el=>el.onclick=()=>fn(el.getAttribute(attr),el));
+        const toggle=(items,on)=>{const ids=items.filter(eligible).map(r=>r.id);a.selected=on?[...new Set([...a.selected,...ids])]:a.selected.filter(id=>!ids.includes(id));draw();};
+        bind('arcMin',()=>{a.minimized=true;closeModal();renderJobWidget()});
+        bind('arcPause',()=>{if(a.paused)return scanFiles();a.running=false;a.paused=true;clearTimeout(a.timer);draw()});
+        bind('arcScan',scanFiles);
+        bind('arcRetry',()=>{const row=a.files.find(r=>r.status==='异常');row.status='待确认';row.reason='已模拟本地转换，请指定归属';draw()});
+        bind('arcAll',()=>{a.selected=shown.filter(eligible).map(r=>r.id);draw()});
+        bind('arcClear',()=>{reset();draw()});
+        bind('arcSave',()=>{src.options=a.options=a.form;a.message='已保存设置，下次扫描生效';draw()});
+        if(a.form)bindPolicies(a.form);
+        all('data-apane',key=>{a.pane=key;draw()});
+        all('data-afilter',key=>{a.filter=key;reset();draw()});
+        all('data-amode',key=>{setMode(key,list[0]);draw()});
+        all('data-ag',(key,el)=>toggle(groups[key],el.checked));
+        all('data-af',(key,el)=>toggle(a.files.filter(r=>r.id===key),el.checked));
+        all('data-forget',key=>{delete aliases[key];draw()});
+        all('data-aedit',key=>{
+          const group=groups[key];a.selected=group.map(r=>r.id);
+          setMode(['建议新建','持续观察'].includes(status(group[0]))?'新建空间':'指定空间',group[0]);draw()
+        });
+        $('#arcFolder')?.addEventListener('change',e=>{a.folder=e.target.value;reset();draw()});
+        $('#arcSearch')?.addEventListener('change',e=>{a.search=e.target.value.trim();reset();draw()});
+        $('#arcTarget')?.addEventListener('change',e=>a.destination=e.target.value);
+        $('#arcLock')?.addEventListener('change',e=>a.lock=e.target.value);
+        $('#arcAlias')?.addEventListener('input',e=>a.alias=e.target.value);
+        $('#arcLine')?.addEventListener('change',e=>{d.line=e.target.value;d.stage=0;d.handoffId='';draw()});
+        $$('[data-ad]').forEach(el=>el.oninput=()=>d[el.dataset.ad]=el.value);
+        function submit(extract){
+          if(refs&&!targets[a.destination])return showToast('请选择允许引用的项目');
+          if(!commit(list,extract))return;
+          render();draw();
+        }
+        bind('arcApply',()=>submit(false));bind('arcExtract',()=>submit(true));
+        bind('arcUndo',()=>{
+          const {ids,files,cards,docs,alias}=a.history.shift().before;
+          files.forEach(row=>Object.assign(a.files.find(r=>r.id===row.id),{owner:null},row));
+          STATE.cards=[...cards,...STATE.cards.filter(c=>!ids.includes(c.demoDoc))];
+          STATE.keyDocs=[...docs,...STATE.keyDocs.filter(k=>!ids.includes(k.id))];
+          if(alias)delete aliases[alias];
+          a.message='已恢复原归属，新建空间保留。';reset();render();draw();
+        });
+      }
+      if(scan)scanFiles();else draw();renderJobWidget();
+    }
+
     // 2. 配置挂载本地目录弹窗（原 FolderScanModal 完整字段）
     function openFolderScanModal(presetProjectId) {
-      let tier = presetProjectId ? 'project' : 'project';
+      let tier = presetProjectId ? 'project' : 'mixed';
+      const options=policyDefaults();
       let pickedPath = '~/Documents/work-notes/new-folder';
       let folderName = '新挂载资料目录';
       let showPreview = false;
       const draw = () => {
         openModal('目录资料源', '指定本地目录 · 批量扫描建库', `
-          <div class="notice brand">直接挂载本机任意文件夹，递归解析 <strong>Word / Excel / PDF / MD / TXT 与多语言源码</strong>，按 SHA-256 增量提炼，<strong>绝不移动或修改原文件</strong>。</div>
+          <div class="notice brand">直接挂载本机任意文件夹，递归解析 <strong>Word / Excel / PPT、PPTX / PDF / MD / TXT 与多语言源码</strong>，按 SHA-256 增量提炼，<strong>绝不移动或修改原文件</strong>。</div>
           <div class="row" style="align-items:flex-end;">
-            <label class="field" style="flex:1;"><span>本地文件夹路径 *</span><input class="inp" id="fsPath" value="${pickedPath}" /></label>
+            <label class="field" style="flex:1;"><span>本地文件夹路径 *</span><input class="inp" id="fsPath" value="${libEscape(pickedPath)}" /></label>
             <button type="button" class="btn-ghost" id="btnPickOsDir">📁 浏览本机文件夹…</button>
           </div>
           <div class="grid-3">
-            <label class="field"><span>资料源名称 *</span><input class="inp" id="fsName" value="${folderName}" /></label>
-            <label class="field"><span>知识归属层级</span>
+            <label class="field"><span>资料源名称 *</span><input class="inp" id="fsName" value="${libEscape(folderName)}" /></label>
+            <label class="field"><span>挂载方式</span>
               <select class="sel" id="fsTier">
+                <option value="mixed" ${tier==='mixed'?'selected':''}>AI 智能识别 · 混合工作目录</option>
                 <option value="project" ${tier === 'project' ? 'selected' : ''}>项目客户层（强隔离）</option>
                 <option value="product" ${tier === 'product' ? 'selected' : ''}>产品标准层</option>
                 <option value="personal" ${tier === 'personal' ? 'selected' : ''}>个人通用层</option>
@@ -3499,7 +3844,7 @@
               <label class="field"><span>关联标准产品</span>
                 <select class="sel" id="fsProd">${STATE.products.map(p => `<option value="${p.id}">${p.name}</option>`).join('')}</select>
               </label>
-            ` : `<label class="field"><span>可见范围</span><input class="inp" value="全部项目可检索复用" readonly /></label>`}
+            ` : tier==='mixed'?'<p class="ct-sub">同一目录可关联多个产品、售前和实施空间。未确定归属的文件暂不入库。</p>':`<label class="field"><span>可见范围</span><input class="inp" value="全部项目可检索复用" readonly /></label>`}
           </div>
           <div class="grid-2">
             <label class="field"><span>排除规则（.gitignore 语法）</span><input class="inp" id="fsExcl" value="node_modules/, .git/, ~$*, .DS_Store, dist/" /></label>
@@ -3507,16 +3852,19 @@
               <select class="sel" id="fsWatch"><option value="realtime">实时监听变更（chokidar）</option><option value="manual">仅手动触发</option></select>
             </label>
           </div>
+          ${tier==='mixed'?`<div class="sub-panel"><b>智能归档策略</b>${policyHtml(options)}</div>`:'<label class="switch"><input type="checkbox" data-arc-cfg="pptOcr" '+(options.pptOcr?'checked':'')+'> 识别 PPT 图片文字</label>'}
+          <span class="ct-sub">旧版 .ppt 通过本地 LibreOffice 转换。图片识别使用系统工具或本机 Tesseract。</span>
           ${showPreview ? `
             <div class="sub-panel">
-              <b>扫描预览：共发现 26 份可解析文件（预估耗时 4s）</b>
-              <div class="row wrap"><span class="badge neutral">Word 6</span><span class="badge neutral">Excel 4</span><span class="badge neutral">PDF 3</span><span class="badge neutral">MD 9</span><span class="badge info">源码 4</span></div>
+              <b>扫描预览：共发现 29 份可解析文件（预估耗时 4s）</b>
+              <div class="row wrap"><span class="badge neutral">Word 6</span><span class="badge neutral">Excel 4</span><span class="badge neutral">PDF 3</span><span class="badge neutral">PPT 2</span><span class="badge neutral">TXT 1</span><span class="badge neutral">MD 9</span><span class="badge info">源码 4</span></div>
             </div>
           ` : ''}
         `, `
-          <span class="ct-sub">扫描提炼的新卡片先进入「提炼队列」供复核</span>
+          <span class="ct-sub">本页使用模拟资料，原件不移动。</span>
           <div class="row"><button class="btn-ghost" id="mCan">取消</button><button class="btn-primary" id="mOk">挂载并立即扫描</button></div>
         `);
+        bindPolicies(options);
         $('#fsTier').addEventListener('change', e => { tier = e.target.value; pickedPath = $('#fsPath').value; folderName = $('#fsName').value; draw(); });
         $('#btnPickOsDir').addEventListener('click', () => {
           pickedPath = '~/Documents/client-materials/2026-Q4';
@@ -3537,16 +3885,14 @@
             recursive: true,
             watchMode: $('#fsWatch').value,
             excludeRules: $('#fsExcl').value,
-            stats: { docx: 6, xlsx: 4, pdf: 3, md: 9, txt: 1, code: 4 }
+            options, stats: { docx: 6, xlsx: 4, pptx:2, pdf: 3, md: 9, txt: 1, code: 4 }
           };
-          STATE.sources.unshift(src);
-          STATE.queue.unshift({
-            id: 'q-' + Date.now(), tier, projectId: src.projectId, cardType: '业务规则',
-            title: `从《${src.name}》新提炼的业务规则`, content: '后台目录扫描自动切片提取，保留原文件章节定位。',
-            originLabel: `${src.rootPath}/需求说明.docx §1.2`, confidence: 95
-          });
-          closeModal(); render();
-          showToast(`已挂载《${src.name}》并提炼新卡片至复核队列`);
+          if(!src.rootPath)return showToast('请填写目录路径');
+          src.name=libEscape(src.name);src.rootPath=libEscape(src.rootPath);src.excludeRules=libEscape(src.excludeRules);
+          STATE.sources.unshift(src);STATE.view='knowledge';STATE.kbSubTab='sources';
+          if(tier!=='mixed')demoPptScan(src,false);
+          closeModal();render();
+          if(tier==='mixed')demoArchiveOpen(src.id,true);else openCurateSourceModal(src.id);
         });
       };
       draw();
@@ -4112,7 +4458,7 @@
     }
 
     // 14. 两阶段知识整理与提炼工作流弹窗 + 15. 关键文档在线阅读器 + 16. 批量确认结论弹窗
-    function openCurateSourceModal(srcId) {
+    function openCurateSourceModal(srcId,pptOnly=false) {
       const src = STATE.sources.find(s => s.id === srcId) || STATE.sources[0];
       const catalog = [
         { id: 'f1', path: '02 方案设计/订货规则设计.docx', role: 'key', score: 96, reason: '核心蓝图与总体架构文档', checked: true },
@@ -4126,15 +4472,18 @@
         { id:'p2', path:'08 项目实施/B项目/实施方案.docx', role:'project', reason:'已关联 B 项目', projectId:'p2' },
         { id:'p3', path:'08 项目实施/其他/交付说明.md', role:'project', reason:'未单独挂载的实施资料' }
       ] : []
+      if(pptOnly)catalog.forEach(f=>f.checked=false);
+      catalog.push(...(src.presentations||[]).map(r=>({...r,role:'key',score:92,reason:'PPT 逐页识别 · 图表与备注分开核对 · 隐藏页不提炼',checked:true})));
       catalog.push(...references)
-      let roleTab = 'key';
+      let roleTab = pptOnly?'ppt':'key';
       const draw = () => {
-        const shown = catalog.filter(x => roleTab === 'all' || x.role === roleTab);
+        const shown = catalog.filter(x => roleTab === 'all' || x.role === roleTab || (roleTab==='ppt'&&/\.pptx?$/i.test(x.path)));
         const selCnt = catalog.filter(x => x.checked).length;
         openModal('知识归纳工作流', `两阶段知识整理与自动归纳 · ${src?.name || '本地目录'}`, `
           <div class="notice brand">相同文件复用结果，相同结论关联来源，冲突进入裁决。${references.length ? '产品下的实施资料仅供引用，可进入项目查阅。' : ''}</div>
           <div class="seg">
-            <button class="${roleTab === 'key' ? 'active' : ''}" data-cr="key">核心关键文档 (3)</button>
+            <button class="${roleTab === 'key' ? 'active' : ''}" data-cr="key">核心关键文档 (${catalog.filter(f=>f.role==='key').length})</button>
+            ${src.presentations?`<button class="${roleTab==='ppt'?'active':''}" data-cr="ppt">PPT 演示稿 (2)</button>`:''}
             <button class="${roleTab === 'noise' ? 'active' : ''}" data-cr="noise">已过滤低价值噪音 (2)</button>
             ${references.length ? `<button class="${roleTab === 'project' ? 'active' : ''}" data-cr="project">项目引用 (${references.length})</button>` : ''}
             <button class="${roleTab === 'all' ? 'active' : ''}" data-cr="all">全部 (${catalog.length})</button>
@@ -4190,7 +4539,12 @@
               const existing = STATE.cards.find(c => c.demoScope === scope && c.title === title)
               job.current = idx + 1
               let result
-              if (f.role === 'noise') {
+              if(f.id.startsWith('slides')){
+                const n=demoDocument(src,f,true);
+                if(!n)counts.duplicate++;
+                counts.created+=n;
+                result=n?'按主题提炼 '+n+' 条 · P2、P4':'复用已有提炼结果';
+              } else if (f.role === 'noise') {
                 result = '无有效结果'
               } else if (seen.has(key) || existing?.content === content) {
                 counts.duplicate++
@@ -4231,9 +4585,10 @@
       draw();
     }
 
-    function openDocViewerModal(docId) {
+    function openDocViewerModal(docId,page=0) {
       const kd = STATE.keyDocs.find(x => x.id === docId);
       if (!kd) return;
+      if(kd.ppt)return showDemoSlide(kd,page);
       let mode = 'rich'; // rich | chunks
       const ext = (kd.name.split('.').pop() || 'docx').toLowerCase();
       const engineLabel = ext === 'pdf' ? 'PDF.js 矢量渲染引擎' : (ext === 'xlsx' || ext === 'csv') ? 'ExcelJS 多表工作簿视图' : ext === 'md' ? 'react-markdown · GFM' : ext === 'pptx' ? 'PPTX 16:9 演示视图' : 'docx-preview 原生 Word 排版';

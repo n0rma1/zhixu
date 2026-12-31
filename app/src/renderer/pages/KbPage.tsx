@@ -14,6 +14,7 @@ import { ConflictHistory } from '../components/ConflictHistory'
 import { ConflictActions } from '../components/ConflictActions'
 import { KnowledgeLibrary } from '../components/KnowledgeLibrary'
 import { KeyDocsPanel } from '../components/KeyDocsPanel'
+import { useArchive } from '../stores/archive'
 import { useAppStore } from '../stores/appStore'
 import { SettingsPage } from './SettingsPage'
 
@@ -83,7 +84,7 @@ export const KbPage: React.FC = () => {
       const relCards = topCards
         .filter(
           (c) =>
-            c.tier === s.tier &&
+            !s.mixed && c.tier === s.tier &&
             ((s.projectId && c.projectId === s.projectId) ||
               (s.productId && c.productId === s.productId) ||
               s.tier === 'personal')
@@ -103,7 +104,7 @@ export const KbPage: React.FC = () => {
         id: `s:${s.id}`,
         title: s.name,
         sub: s.rootPath,
-        badge: TIER_LABELS[s.tier],
+        badge: s.mixed ? '混合目录' : TIER_LABELS[s.tier],
         links: [...relCards, ...relDelivs, ...relTasks]
       }
     })
@@ -112,7 +113,7 @@ export const KbPage: React.FC = () => {
       const relSrcs = topSources
         .filter(
           (s) =>
-            c.tier === s.tier &&
+            !s.mixed && c.tier === s.tier &&
             ((s.projectId && c.projectId === s.projectId) ||
               (s.productId && c.productId === s.productId) ||
               s.tier === 'personal')
@@ -217,20 +218,23 @@ export const KbPage: React.FC = () => {
     }
   }
 
-  const syncSource = async (id: string) => {
+  const [scanningPpt, setScanningPpt] = useState('')
+  const syncSource = async (id: string, pptOnly = false, pptOcr = false) => {
+    if (pptOnly) setScanningPpt(id)
     const res = await invoke<{
       report: { skippedUnchanged: number; parsedFiles: number; keyFilesCount: number; noiseFilesCount: number }
-    }>(IPC_CHANNELS.SOURCE_SYNC_NOW, { id, extractMode: 'catalog_only' })
+    }>(IPC_CHANNELS.SOURCE_SYNC_NOW, { id, pptOnly, pptOcr, extractMode: 'catalog_only' })
+    if (pptOnly) setScanningPpt('')
     if (res) {
       await bootstrap()
-      toast(
+      toast(pptOnly ? `PPT 补扫完成，更新 ${res.report.parsedFiles} 份。打开整理工作流查看演示稿及处理提示` :
         `编目同步完成：跳过未改 ${res.report.skippedUnchanged} 份，更新 ${res.report.parsedFiles} 份（识别 ${res.report.keyFilesCount} 份关键文档），可点击「整理与提炼工作流」精选入库`
       )
     }
   }
 
   const removeSource = async (id: string) => {
-    await invoke(IPC_CHANNELS.SOURCE_REMOVE, { id })
+    if (!await invoke(IPC_CHANNELS.SOURCE_REMOVE, { id })) return
     await bootstrap()
     toast('已移除目录挂载（原文件不受影响，历史交付物引用快照保持完好）')
   }
@@ -388,7 +392,7 @@ export const KbPage: React.FC = () => {
                       {s.name}
                     </strong>
                   </div>
-                  <span className={`pill ${tierColor(s.tier)}`}>{TIER_LABELS[s.tier]}</span>
+                  <span className={`pill ${tierColor(s.tier)}`}>{s.mixed ? '混合目录' : TIER_LABELS[s.tier]}</span>
                   <span className="pill green">
                     {s.watchMode === 'realtime'
                       ? '实时监听变更'
@@ -403,6 +407,7 @@ export const KbPage: React.FC = () => {
                   <span className="pill">Word {s.stats.docx}</span>
                   <span className="pill">Excel {s.stats.xlsx}</span>
                   <span className="pill">PDF {s.stats.pdf}</span>
+                  <span className="pill">PPT {s.stats.pptx || 0}</span>
                   <span className="pill">MD {s.stats.md}</span>
                   <span className="pill">TXT {s.stats.txt}</span>
                   {s.stats.code > 0 && <span className="pill cyan">源码 {s.stats.code}</span>}
@@ -410,15 +415,28 @@ export const KbPage: React.FC = () => {
                 </div>
               </div>
               <div className="row wrap gap6">
+                {s.mixed ? <>
+                  <button className="btn solid sm" onClick={()=>useArchive.getState().open(s.id)}>
+                    <Sparkles size={13}/>智能归档工作台</button>
+                  <button className="btn sm" onClick={()=>useArchive.getState().open(s.id,{action:'scan'})}><RefreshCw size={13}/>增量扫描</button>
+                </> : <>
                 <button
                   className="btn solid sm"
                   onClick={() => setModal({ type: 'curateSource', sourceId: s.id })}
                 >
                   <Sparkles size={13} /> 整理与提炼工作流
                 </button>
+                <button className="btn sm" disabled={!!scanningPpt} title="只扫描演示稿。尝试本地图片文字识别，已有其他资料不重新提炼"
+                  onClick={() => syncSource(s.id, true, true)}>{scanningPpt === s.id ? '补扫中…' : '补扫 PPT'}</button>
                 <button className="btn sm" onClick={() => syncSource(s.id)}>
                   <RefreshCw size={13} /> 刷新目录编目
                 </button>
+                <button className="btn sm" title="保留原归属，今后可逐份调整" onClick={()=>{
+                  if (window.confirm('启用混合归档？已有资料保留归属，新增文件先给出建议。首次分析仅用本机规则，可在归档设置中启用模型。')) {
+                    useArchive.getState().open(s.id, {action:'enable',useAi:false})
+                  }
+                }}>启用智能归档</button>
+                </>}
                 <button className="btn danger sm" onClick={() => removeSource(s.id)}>
                   <Trash2 size={13} /> 移除挂载
                 </button>

@@ -45,6 +45,7 @@ export type ModalState =
   | { type: 'newProject' }
   | { type: 'folderScan'; projectId?: string }
   | { type: 'curateSource'; sourceId: string }
+  | { type: 'archive'; sourceId: string }
   | { type: 'organize' }
   | { type: 'compose'; kind: import('@shared/knowledge-library').Composition['kind']; ids: string[] }
   | { type: 'extractPersonal' }
@@ -52,7 +53,7 @@ export type ModalState =
   | { type: 'confirmCard'; cardId: string }
   | { type: 'batchConfirmCards'; cardIds: string[] }
   | { type: 'editCard'; cardId: string }
-  | { type: 'docViewer'; rawFileId: string }
+  | { type: 'docViewer'; rawFileId: string; anchor?: string }
   | { type: 'wizard'; templateId?: string; projectId?: string; req?: string; upstreamIds?: string[] }
   | { type: 'export'; deliverableId: string }
   | { type: 'planTask'; taskId?: string }

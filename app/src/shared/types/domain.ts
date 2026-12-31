@@ -66,6 +66,7 @@ export interface Project {
 }
 
 export interface SourceStats {
+  pptx?: number
   docx: number
   xlsx: number
   pdf: number
@@ -77,6 +78,8 @@ export interface SourceStats {
 }
 
 export interface DataSource {
+  mixed?: boolean
+  archiveOwners?: string[]
   id: string
   name: string
   rootPath: string
@@ -116,6 +119,8 @@ export interface ExtractionReport {
 }
 
 export interface CatalogedFile {
+  referenced?: boolean
+  owner?: string
   projectReference?: ProjectReference
   id: string
   sourceId: string
@@ -153,6 +158,9 @@ export interface PreviewSheetData {
 }
 
 export interface PreviewSlideData {
+  hidden?: boolean
+  charts?: string[]
+  ocr?: string[]
   index: number
   title: string
   paragraphs: string[]

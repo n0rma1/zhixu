@@ -18,6 +18,8 @@ import type {
 } from '@shared/types/domain'
 import { useAppStore } from '../stores/appStore'
 import { CompositionDialog, OrganizeDialog } from './LibraryDialogs'
+import { ArchiveDesk } from './ArchiveDesk'
+import { useArchive } from '../stores/archive'
 import { KnowledgeModals } from './KnowledgeModals'
 import { PersonalKnowledgeModal } from './PersonalKnowledge'
 import { OnboardingModal } from './OnboardingModal'
@@ -41,6 +43,7 @@ export const ModalsRoot: React.FC = () => {
   ) {
     return <KnowledgeModals />
   }
+  if (modal.type === 'archive') return <ArchiveDesk key={modal.sourceId} sourceId={modal.sourceId} />
   if (modal.type === 'search') return <GlobalSearchModal />
   if (modal.type === 'quickModel') return <QuickModelModal />
   if (modal.type === 'addProvider') return <ProviderModal key={modal.providerId} providerId={modal.providerId} />
@@ -514,13 +517,18 @@ const FolderScanModal: React.FC = () => {
 
   const [rootPath, setRootPath] = useState('')
   const [name, setName] = useState('')
-  const [tier, setTier] = useState<KnowledgeTier>('project')
+  const [tier, setTier] = useState<KnowledgeTier | 'mixed'>(presetProj ? 'project' : 'mixed')
+  const [useAi, setUseAi] = useState(true)
+  const [autoMatch, setAutoMatch] = useState(true)
+  const [autoCreate, setAutoCreate] = useState(false)
+  const [autoExtract, setAutoExtract] = useState(false)
   const [projectId, setProjectId] = useState(presetProj || projects[0]?.id || '')
   const [productId, setProductId] = useState(products[0]?.id || '')
   const [newProductName, setNewProductName] = useState('')
   const [creatingProduct, setCreatingProduct] = useState(products.length === 0)
   const [watchMode, setWatchMode] = useState<WatchMode>('realtime')
   const [excludeRules, setExcludeRules] = useState('node_modules/, .git/, ~$*, .DS_Store, dist/, build/')
+  const [pptOcr, setPptOcr] = useState(false)
   const [preview, setPreview] = useState<PreviewScanResult | null>(null)
   const [scanning, setScanning] = useState(false)
 
@@ -551,6 +559,7 @@ const FolderScanModal: React.FC = () => {
 
   const startScan = async () => {
     if (!rootPath.trim() || !name.trim()) return toast('请选择或填写本地文件夹路径与资料源名称')
+    if (tier === 'mixed' && useArchive.getState().busy) return toast('请先完成或暂停当前智能归档')
     if (tier === 'project' && !projectId) return toast('请先新建一个项目空间，再挂载项目客户层目录')
     setScanning(true)
 
@@ -583,6 +592,7 @@ const FolderScanModal: React.FC = () => {
       productId: resolvedProductId,
       recursive: true,
       watchMode,
+      pptOcr, useAi, autoMatch, autoCreate, autoExtract,
       excludeRules,
       extractMode: 'catalog_only'
     })
@@ -591,6 +601,7 @@ const FolderScanModal: React.FC = () => {
       await bootstrap()
       setKbTab('sources')
       setPage('kb')
+      if (tier === 'mixed') return useArchive.getState().open(res.source.id, {action:'scan'})
       setModal({ type: 'curateSource', sourceId: res.source.id })
       toast(
         `目录编目完成（共 ${res.report.totalScanned} 份）：已识别 ${res.report.keyFilesCount} 份核心文档，自动过滤 ${res.report.noiseFilesCount} 份原始数据/低价值文件，请勾选整理提炼`
@@ -609,7 +620,7 @@ const FolderScanModal: React.FC = () => {
         </div>
         <div className="m-body stack">
           <div className="notice blue">
-            直接调用 macOS / Windows 原生文件夹选择器，递归解析 Word / Excel / PDF / MD / TXT 与多语言源码，按
+            直接调用 macOS / Windows 原生文件夹选择器，递归解析 Word / Excel / PPT / PDF / MD / TXT 与多语言源码，按
             SHA-256 指纹增量提炼，<strong>绝不修改或移动用户原文件</strong>。
           </div>
           <div className="row gap8">
@@ -633,8 +644,9 @@ const FolderScanModal: React.FC = () => {
               <input type="text" value={name} onChange={(e) => setName(e.target.value)} />
             </label>
             <label className="field">
-              <span>知识归属层级</span>
-              <select value={tier} onChange={(e) => setTier(e.target.value as KnowledgeTier)}>
+              <span>挂载方式</span>
+              <select value={tier} onChange={(e) => setTier(e.target.value as KnowledgeTier | 'mixed')}>
+                <option value="mixed">AI 智能识别 · 混合工作目录</option>
                 <option value="project">项目客户层（严格隔离）</option>
                 <option value="product">产品标准层</option>
                 <option value="personal">个人通用层</option>
@@ -685,16 +697,20 @@ const FolderScanModal: React.FC = () => {
                   </select>
                 )}
               </div>
-            ) : (
-              <label className="field">
-                <span>同步方式</span>
-                <select value={watchMode} onChange={(e) => setWatchMode(e.target.value as WatchMode)}>
-                  <option value="realtime">实时监听变更</option>
-                  <option value="manual">仅手动触发</option>
-                </select>
-              </label>
-            )}
+            ) : <div className="subtle" style={{alignSelf:'center'}}>{tier === 'mixed'
+              ? '允许同一目录归入多个产品、售前和实施空间。未确定归属的文件暂不入库。' : '请仅挂载可跨项目使用的个人资料。'}</div>}
           </div>
+          {tier === 'mixed' && <div className="sub-panel stack gap8">
+            <strong>智能归档策略</strong>
+            <label className="row gap6"><input type="checkbox" checked={useAi} onChange={e=>setUseAi(e.target.checked)}/>
+              使用知识提炼模型辅助识别（发送相对路径与正文摘要，关闭后仅在本机按规则归档）</label>
+            <div className="row gap8 wrap">
+              <label className="row gap6"><input type="checkbox" checked={autoMatch} onChange={e=>setAutoMatch(e.target.checked)}/>高可信匹配自动归档</label>
+              <label className="row gap6"><input type="checkbox" checked={autoCreate} onChange={e=>setAutoCreate(e.target.checked)}/>高可信新空间自动创建</label>
+              <label className="row gap6"><input type="checkbox" checked={autoExtract} onChange={e=>setAutoExtract(e.target.checked)}/>自动提炼已归档关键文档</label>
+            </div>
+            <span className="subtle">新空间默认只生成档案草稿。自动提炼会读取关键文档正文，并沿用以上模型选择。</span>
+          </div>}
           <div className="grid2">
             <label className="field">
               <span>排除规则（.gitignore 语法）</span>
@@ -708,6 +724,10 @@ const FolderScanModal: React.FC = () => {
               </select>
             </label>
           </div>
+          <label className="row gap6 subtle">
+            <input type="checkbox" checked={pptOcr} onChange={e => setPptOcr(e.target.checked)}/>
+            识别 PPT 图片文字（macOS 系统识别或本机 Tesseract，中文需相应支持）。旧版 .ppt 需 LibreOffice 转换。
+          </label>
           {preview && (
             <div className="card card-pad stack gap6" style={{ background: '#f9fbff' }}>
               <strong>扫描预览：共发现 {preview.totalFiles} 份可解析文件（预估耗时 {preview.estimatedSeconds}s）</strong>
@@ -715,6 +735,7 @@ const FolderScanModal: React.FC = () => {
                 <span className="pill">Word {preview.stats.docx}</span>
                 <span className="pill">Excel {preview.stats.xlsx}</span>
                 <span className="pill">PDF {preview.stats.pdf}</span>
+                <span className="pill">PPT {preview.stats.pptx || 0}</span>
                 <span className="pill">MD {preview.stats.md}</span>
                 <span className="pill">TXT {preview.stats.txt}</span>
                 <span className="pill cyan">源码 {preview.stats.code}</span>
@@ -727,7 +748,7 @@ const FolderScanModal: React.FC = () => {
             取消
           </button>
           <button className="btn solid" disabled={scanning} onClick={startScan}>
-            {scanning ? '正在编目与文档分级…' : '挂载目录并进入整理工作流 →'}
+            {scanning ? '正在挂载…' : tier === 'mixed' ? '挂载并智能归档 →' : '挂载目录并进入整理工作流 →'}
           </button>
         </div>
       </div>

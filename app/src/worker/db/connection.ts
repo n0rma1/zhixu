@@ -1,3 +1,5 @@
+import { ARCHIVE_SQL } from './migrations/009_archive'
+import { PRESENTATIONS_SQL } from './migrations/008_presentations'
 import { RETIRE_CLOUD_EXAMPLE_SQL } from './migrations/007_retire_cloud_example'
 import { CARD_SOURCES_SQL } from './migrations/006_card_sources'
 import fs from 'fs'
@@ -126,5 +128,11 @@ export function runMigrations(db: Database.Database): void {
   })()
   db.transaction(() => {
     if (!db.prepare('SELECT 1 FROM schema_migrations WHERE version = 7').get()) db.exec(RETIRE_CLOUD_EXAMPLE_SQL)
+  })()
+  db.transaction(() => {
+    if (!db.prepare('SELECT 1 FROM schema_migrations WHERE version = 8').get()) db.exec(PRESENTATIONS_SQL)
+  })()
+  db.transaction(() => {
+    if (!db.prepare('SELECT 1 FROM schema_migrations WHERE version = 9').get()) db.exec(ARCHIVE_SQL)
   })()
 }

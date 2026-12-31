@@ -34,7 +34,7 @@ export const KnowledgeModals: React.FC = () => {
   if (modal.type === 'confirmCard') return <ConfirmCardModal cardId={modal.cardId} />
   if (modal.type === 'batchConfirmCards') return <BatchConfirmCardsModal cardIds={modal.cardIds} />
   if (modal.type === 'editCard') return <EditCardModal cardId={modal.cardId} />
-  if (modal.type === 'docViewer') return <DocViewerModal rawFileId={modal.rawFileId} />
+  if (modal.type === 'docViewer') return <DocViewerModal rawFileId={modal.rawFileId} anchor={modal.anchor} />
   return null
 }
 
@@ -90,7 +90,7 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
       const items = res.data || []
       setFiles(items)
       // Pre-select ONLY uncurated 'key' documents (capped at 25 initially for crisp curation)
-      const initialKey = items.filter((f) => !f.projectReference && f.docRole === 'key' && !f.curated).slice(0, 25)
+      const initialKey = items.filter((f) => !f.projectReference && f.docRole === 'key' && !f.curated && f.parseStatus === 'parsed').slice(0, 25)
       if (initialKey.length > 0) {
         setSelectedIds(new Set(initialKey.map((f) => f.id)))
         setRoleFilter('key')
@@ -157,7 +157,7 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
     })
   }
 
-  const selectable = filtered.filter(f => !f.projectReference)
+  const selectable = filtered.filter(f => !f.projectReference && f.parseStatus === 'parsed')
   const selectFiltered = () => {
     setSelectedIds((prev) => {
       const next = new Set(prev)
@@ -166,8 +166,9 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
     })
   }
 
+  const presentations = files.filter(f => /\.pptx?$/i.test(f.relPath) && !f.projectReference)
   const selectKeyUncurated = () => {
-    setSelectedIds(new Set(files.filter((f) => !f.projectReference && f.docRole === 'key' && !f.curated).map((f) => f.id)))
+    setSelectedIds(new Set(files.filter((f) => !f.projectReference && f.docRole === 'key' && !f.curated && f.parseStatus === 'parsed').map((f) => f.id)))
   }
 
   const runCuration = async () => {
@@ -278,6 +279,11 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
 
           <div className="between wrap gap8">
             <div className="row wrap gap6">
+              {!!presentations.length && <button className="btn soft xs" onClick={() => {
+                setSearch('.ppt')
+                setRoleFilter('all')
+                setSelectedIds(new Set(presentations.filter(f => !f.curated && f.docRole === 'key' && f.parseStatus === 'parsed').map(f => f.id)))
+              }}>查看 PPT（{presentations.length}）并选中未整理关键稿</button>}
               <button className="btn soft xs" onClick={selectKeyUncurated}>
                 <Filter size={11} /> 仅选未整理的关键文档
               </button>
@@ -346,11 +352,12 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
                   <div
                     key={f.id}
                     className="lrow"
-                    style={{ cursor: 'pointer', background: checked ? 'var(--brand-soft)' : undefined }}
-                    onClick={() => toggleOne(f.id)}
+                    style={{ cursor: f.parseStatus === 'parsed' ? 'pointer' : 'default', background: checked ? 'var(--brand-soft)' : undefined }}
+                    onClick={() => f.parseStatus === 'parsed' && toggleOne(f.id)}
                   >
                     <input
                       type="checkbox"
+                      disabled={f.parseStatus !== 'parsed'}
                       checked={checked}
                       onChange={() => {}}
                       onClick={(e) => {
@@ -697,7 +704,7 @@ const EditCardModal: React.FC<{ cardId: string }> = ({ cardId }) => {
 }
 
 
-const DocViewerModal: React.FC<{ rawFileId: string }> = ({ rawFileId }) => {
+const DocViewerModal: React.FC<{ rawFileId: string; anchor?: string }> = ({ rawFileId, anchor }) => {
   const {
     closeModal,
     setModal,
@@ -871,7 +878,7 @@ const DocViewerModal: React.FC<{ rawFileId: string }> = ({ rawFileId }) => {
           {loading ? (
             <div className="notice">正在加载文档原件并初始化渲染引擎…</div>
           ) : !payload || !file ? (
-            <div className="notice red">无法加载文档内容，原文件可能已被移动或删除。</div>
+            <div className="notice red">无法加载文档内容。请检查原件是否已变动，混合目录请重新扫描并确认文件归属。</div>
           ) : viewMode === 'rich' && payload.richPreview ? (
             <>
               <div className="row between wrap gap6" style={{ fontSize: 11.5, color: 'var(--text-3)' }}>
@@ -882,7 +889,7 @@ const DocViewerModal: React.FC<{ rawFileId: string }> = ({ rawFileId }) => {
                   {file.docReason ? ` · ${file.docReason}` : ''}
                 </span>
               </div>
-              <DocumentViewer preview={payload.richPreview} />
+              <DocumentViewer preview={payload.richPreview} page={Number(anchor?.match(/(?:^|\s)(?:P|第)\s*(\d+)/i)?.[1]) || 1}/>
             </>
           ) : (
             <>

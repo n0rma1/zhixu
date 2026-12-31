@@ -52,7 +52,7 @@ export const SourceCreateSchema = z.object({
   recursive: z.boolean().default(true),
   includeExts: z
     .array(z.string())
-    .default(['docx', 'xlsx', 'xls', 'csv', 'pdf', 'md', 'txt', 'code']),
+    .default(['docx', 'xlsx', 'xls', 'csv', 'pdf', 'md', 'txt', 'code', 'pptx', 'ppt']),
   excludeRules: z
     .string()
     .default('node_modules/, .git/, ~$*, .DS_Store, dist/, build/'),

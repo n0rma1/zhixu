@@ -152,6 +152,9 @@ export class ProjectRepository {
   handoffPresalesToDelivery(presalesProjectId: string): Project {
     const src = this.getProject(presalesProjectId)
     if (!src) throw new Error('源售前项目不存在')
+    const linked = this.db.prepare('SELECT delivery_id FROM archive_handoffs WHERE presales_id=?').all(src.id) as {delivery_id:string}[]
+    if (linked.length === 1) return this.getProject(linked[0].delivery_id)!
+    if (linked.length > 1) throw new Error('已有多个关联交付项目，请在项目空间中选择')
     const baseClient = src.name.split(' · ')[0]
     const deliveryName = `${baseClient} · 交付实施阶段`
     const existing = this.db.prepare('SELECT id FROM projects WHERE name = ?').get(deliveryName) as

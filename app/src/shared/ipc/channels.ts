@@ -35,6 +35,7 @@ export const IPC_CHANNELS = {
   PROJECT_HANDOFF_TO_DELIVERY: 'project:handoffToDelivery',
 
   // Data Sources
+  SOURCE_ARCHIVE: 'source:archive',
   SOURCE_PREVIEW_SCAN: 'source:previewScan',
   SOURCE_CREATE: 'source:create',
   SOURCE_LIST: 'source:list',
@@ -148,6 +149,7 @@ export const IPC_CHANNELS = {
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS]
 
 export const IPC_EVENTS = {
+  ARCHIVE_PROGRESS: 'event:archiveProgress',
   APP_SHORTCUT_TRIGGERED: 'app:shortcutTriggered',
   JOB_PROGRESS: 'job:progress',
   SOURCE_FILE_CHANGED: 'source:fileChanged',

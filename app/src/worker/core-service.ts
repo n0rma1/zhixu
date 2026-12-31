@@ -1,3 +1,4 @@
+import { ArchiveService } from './ingestion/archive'
 import { baseUrl, canReuseKey, cloudConfigIssue, isCloudProtocol } from '../shared/cloud-model'
 import fs from 'fs'
 import path from 'path'
@@ -69,6 +70,7 @@ export class ZhixuCoreService {
   readonly dbCtx: ZhixuDbContext
   readonly repos: Repositories
   readonly library: KnowledgeLibraryService
+  readonly archive: ArchiveService
   readonly gateway: ModelGateway
   readonly watcher: SourceWatcherManager
   private readonly activeAborts = new Map<string, AbortController>()
@@ -86,9 +88,13 @@ export class ZhixuCoreService {
     ensureBaseDefaults(this.repos, dataDir)
     this.gateway = new ModelGateway(this.repos, decryptSecret)
     this.library = new KnowledgeLibraryService(this.dbCtx.db, this.repos, this.gateway)
+    this.archive = new ArchiveService(this.dbCtx.db, this.repos, this.gateway,
+      (sourceId,current,total,file) => this.emitEvent(IPC_EVENTS.ARCHIVE_PROGRESS,{sourceId,current,total,file}),
+      () => this.emitEvent(IPC_EVENTS.KB_QUEUE_UPDATED,{archive:true}))
     this.watcher = new SourceWatcherManager((sourceId, paths) => {
       this.emitEvent(IPC_EVENTS.SOURCE_FILE_CHANGED, { sourceId, paths })
       const src = this.repos.kb.getSource(sourceId)
+      if (src?.mixed) return this.archive.watch(src)
       if (src) {
         syncDataSource(this.repos, this.gateway, src, { useLlm: false })
           .then((report) => {
@@ -218,6 +224,15 @@ export class ZhixuCoreService {
           includeExts: Array.isArray(p.includeExts) ? (p.includeExts as string[]) : undefined,
           excludeRules: typeof p.excludeRules === 'string' ? p.excludeRules : undefined
         })
+      case IPC_CHANNELS.SOURCE_ARCHIVE: {
+        const source = this.repos.kb.getSource(String(p.sourceId))
+        if (!source) throw new Error('资料源不存在')
+        if (p.action === 'enable') {
+          if (!source.mixed) this.archive.enable(source, {useAi:p.useAi === true,autoMatch:false}, true)
+          return this.archive.run(this.repos.kb.getSource(source.id)!, {action:'scan'})
+        }
+        return this.archive.run(source,p)
+      }
       case IPC_CHANNELS.SOURCE_LIST:
         return this.repos.kb.listSources()
       case IPC_CHANNELS.SOURCE_LIST_FILES:
@@ -232,6 +247,7 @@ export class ZhixuCoreService {
         const rawFileId = String(p.rawFileId || '')
         const file = this.repos.kb.getCatalogedFileById(rawFileId)
         if (!file) throw new Error('未找到指定文档记录')
+        this.repos.kb.assertReadableVersion(file)
         let chunks = this.repos.kb.getFileChunksWithMeta(rawFileId)
         if (chunks.length === 0 && fs.existsSync(file.absPath)) {
           const parsed = await parseLocalFile(file.absPath, file.relPath)
@@ -241,7 +257,7 @@ export class ZhixuCoreService {
         const fullText = chunks
           .map((c) => (c.originAnchor ? `【${c.originAnchor}】\n${c.content}` : c.content))
           .join('\n\n')
-        const richPreview = await buildDocumentRichPreview(file.absPath)
+        const richPreview = await buildDocumentRichPreview(file.absPath, chunks)
         return {
           file,
           chunks,
@@ -254,6 +270,10 @@ export class ZhixuCoreService {
         const src = this.repos.kb.getSource(String(p.sourceId))
         if (!src) throw new Error('资料源不存在')
         const rawFileIds = Array.isArray(p.rawFileIds) ? (p.rawFileIds as string[]) : []
+        if (src.mixed) {
+          const report = await this.archive.curate(src,rawFileIds,p.useLlm !== false)
+          return { source:src, report }
+        }
         const report = await curateSelectedFiles(this.repos, this.gateway, src, rawFileIds, {
           useLlm: p.useLlm !== false,
           onProgress: (current, total, file) =>
@@ -268,13 +288,24 @@ export class ZhixuCoreService {
         return { source: this.repos.kb.getSource(src.id)!, report }
       }
       case IPC_CHANNELS.SOURCE_CREATE: {
-        const parsed = SourceCreateSchema.parse(p)
-        const src = this.repos.kb.createSource(parsed)
+        const mixed = p.tier === 'mixed'
+        const parsed = SourceCreateSchema.parse(mixed ? {...p,tier:'personal',productId:null,projectId:null} : p)
+        if (this.repos.kb.listSources().some(s=>(mixed || s.mixed) && path.resolve(s.rootPath)===path.resolve(parsed.rootPath))) {
+          throw new Error('目录已挂载，请在原资料源中使用智能归档')
+        }
+        const src = this.dbCtx.db.transaction(() => {
+          const created = this.repos.kb.createSource(parsed)
+          if (mixed) this.archive.enable(created, {useAi:p.useAi !== false, pptOcr:p.pptOcr === true,
+            autoCreate:p.autoCreate === true, autoMatch:p.autoMatch !== false, autoExtract:p.autoExtract === true})
+          return this.repos.kb.getSource(created.id)!
+        })()
         this.watcher.watchSource(src)
+        if (mixed) return { source:src }
         const extractMode =
           p.extractMode === 'key_only' || p.extractMode === 'all' ? p.extractMode : 'catalog_only'
         const report = await syncDataSource(this.repos, this.gateway, src, {
           useLlm: Boolean(p.useLlm),
+          pptOcr: p.pptOcr === true,
           extractMode,
           onProgress: (current, total, file) =>
             this.emitEvent(IPC_EVENTS.JOB_PROGRESS, {
@@ -290,10 +321,13 @@ export class ZhixuCoreService {
       case IPC_CHANNELS.SOURCE_SYNC_NOW: {
         const src = this.repos.kb.getSource(String(p.id))
         if (!src) throw new Error('资料源不存在')
+        if (src.mixed) throw new Error('请在智能归档工作台刷新混合目录')
         const extractMode =
           p.extractMode === 'key_only' || p.extractMode === 'all' ? p.extractMode : 'catalog_only'
         const report = await syncDataSource(this.repos, this.gateway, src, {
           useLlm: Boolean(p.useLlm),
+          pptOnly: p.pptOnly === true,
+          pptOcr: p.pptOcr === true,
           extractMode,
           onProgress: (current, total, file) =>
             this.emitEvent(IPC_EVENTS.JOB_PROGRESS, {
@@ -307,6 +341,7 @@ export class ZhixuCoreService {
         return { source: this.repos.kb.getSource(src.id)!, report }
       }
       case IPC_CHANNELS.SOURCE_REMOVE:
+        if (this.archive.busy(String(p.id))) throw new Error('请先暂停归档，等待本批结束')
         this.watcher.unwatchSource(String(p.id))
         this.repos.kb.removeSource(String(p.id))
         return { removed: true }

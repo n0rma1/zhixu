@@ -1,3 +1,4 @@
+import { readPresentation, presentationText } from './presentation'
 import fs from 'fs'
 import path from 'path'
 import ExcelJS from 'exceljs'
@@ -38,10 +39,11 @@ export const CODE_EXTENSIONS = new Set([
   '.vue'
 ])
 
-export function classifyFileCategory(ext: string): 'docx' | 'xlsx' | 'pdf' | 'md' | 'txt' | 'code' | null {
+export function classifyFileCategory(ext: string): 'docx' | 'xlsx' | 'pptx' | 'pdf' | 'md' | 'txt' | 'code' | null {
   const e = ext.toLowerCase()
   if (e === '.docx') return 'docx'
   if (e === '.xlsx' || e === '.xls' || e === '.csv') return 'xlsx'
+  if (e === '.pptx' || e === '.ppt') return 'pptx'
   if (e === '.pdf') return 'pdf'
   if (e === '.md' || e === '.markdown') return 'md'
   if (e === '.txt' || e === '.log') return 'txt'
@@ -264,12 +266,23 @@ function parseCodeFile(raw: string, relPath: string): ParsedChunk[] {
   return chunks
 }
 
-export async function parseLocalFile(absPath: string, relPath: string): Promise<ParsedDocument> {
+export async function parseLocalFile(absPath: string, relPath: string, options?: { pptOcr?: boolean }): Promise<ParsedDocument> {
   const ext = path.extname(absPath).toLowerCase()
   const cat = classifyFileCategory(ext)
 
   if (cat === 'docx') return parseDocx(absPath)
   if (cat === 'xlsx') return parseExcelOrCsv(absPath, ext)
+  if (cat === 'pptx') {
+    const { slides, warnings } = await readPresentation(absPath, options?.pptOcr)
+    const chunks = slides.filter(slide => !slide.hidden).flatMap(slide => {
+      const content = presentationText(slide)
+      if (!content) return []
+      const title = slide.title.replace(/\s+/g, ' ').slice(0, 72)
+      return [makeChunk('P' + slide.index + (title ? ' · ' + title : ''), content)]
+    })
+    if (!chunks.length) warnings.push('没有可提取的可见文字，请检查图示或启用本地 OCR')
+    return { chunks, fullText: chunks.map(c => c.content).join('\n\n'), warnings }
+  }
   if (cat === 'pdf') return parsePdf(absPath)
   if (cat === 'code') {
     const raw = decodeTextBufferSmart(fs.readFileSync(absPath))

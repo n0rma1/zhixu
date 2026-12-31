@@ -170,10 +170,17 @@ export function KnowledgeLibrary({ pool, project, tier = 'all' }: { pool: Card[]
       </button>
     </div>
   }
-  const origin = (c: Card) => c.rawFileId ?
-    <button className="btn ghost xs kl-origin" title={c.originLabel} onClick={() => setModal({ type: 'docViewer', rawFileId: c.rawFileId! })}>
-      <FileText size={13}/><span className="ellipsis">{c.originLabel}</span>
-    </button> : <span className="subtle">{c.originLabel}</span>
+  const origin = (c: Card) => {
+    const links = library.sources?.[c.id]
+    const current = links?.find(f => f.id === c.rawFileId) || links?.[0]
+    const rawFileId = current?.id || c.rawFileId
+    if (!rawFileId) return <span className="subtle">{c.originLabel}</span>
+    const anchor = current?.anchor || c.originAnchor || undefined
+    const label = current ? [current.path.split('/').pop(), anchor].filter(Boolean).join(' · ') : c.originLabel
+    return <button className="btn ghost xs kl-origin" title={label} onClick={() => setModal({ type: 'docViewer', rawFileId, anchor })}>
+      <FileText size={13}/><span className="ellipsis">{label}</span>
+    </button>
+  }
 
   const row = (c: Card) => {
     const m = meta(c)
@@ -196,7 +203,7 @@ export function KnowledgeLibrary({ pool, project, tier = 'all' }: { pool: Card[]
         <p className={open ? 'kl-full' : 'kl-preview'}>{open ? c.content : m.summary || excerpt(c.content)}</p>
         {open && (library.sources?.[c.id]?.length || 0) > 1 && <details>
           <summary>全部来源（{library.sources![c.id].length}）</summary>
-          {library.sources![c.id].map(f => <div key={f.id}><button className="btn ghost xs" onClick={() => setModal({ type: 'docViewer', rawFileId: f.id })}>{f.path} · {f.anchor}</button></div>)}
+          {library.sources![c.id].map(f => <div key={f.id}><button className="btn ghost xs" onClick={() => setModal({ type: 'docViewer', rawFileId: f.id, anchor: f.anchor })}>{f.path} · {f.anchor}</button></div>)}
         </details>}
         {open && c.applicableCondition && <div className="notice">适用条件 · {c.applicableCondition}</div>}
         <div className="row wrap gap6">{origin(c)}<span className="subtle">{c.versionLabel} · 引用 {c.usedCount} 次</span></div>

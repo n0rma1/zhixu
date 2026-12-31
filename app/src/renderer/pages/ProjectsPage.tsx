@@ -13,6 +13,7 @@ import type { KnowledgeTier, Project } from '@shared/types/domain'
 import heroMountain from '../assets/hero_mountain.png'
 import { KnowledgeLibrary } from '../components/KnowledgeLibrary'
 import { KeyDocsPanel } from '../components/KeyDocsPanel'
+import { useArchive } from '../stores/archive'
 import { useAppStore } from '../stores/appStore'
 
 const tierColor = (t: KnowledgeTier) => (t === 'personal' ? 'purple' : t === 'product' ? 'cyan' : 'blue')
@@ -292,22 +293,22 @@ export const ProjectDetailPage: React.FC = () => {
               <div className="col flex1">
                 <div className="row gap6">
                   <strong className="ellipsis">{s.name}</strong>
-                  <span className={`pill ${tierColor(s.tier)}`}>{TIER_LABELS[s.tier]}</span>
+                  <span className={`pill ${tierColor(s.tier)}`}>{s.mixed ? '混合目录' : TIER_LABELS[s.tier]}</span>
                 </div>
                 <span className="mono subtle ellipsis">{s.rootPath}</span>
                 <span className="subtle">
-                  Word {s.stats.docx} · Excel {s.stats.xlsx} · PDF {s.stats.pdf} · MD {s.stats.md} · TXT {s.stats.txt}
+                  Word {s.stats.docx} · Excel {s.stats.xlsx} · PDF {s.stats.pdf} · PPT {s.stats.pptx || 0} · MD {s.stats.md} · TXT {s.stats.txt}
                   {s.stats.code ? ` · 代码 ${s.stats.code}` : ''}
                 </span>
               </div>
               <div className="row gap6">
                 <button
                   className="btn soft xs"
-                  onClick={() => setModal({ type: 'curateSource', sourceId: s.id })}
+                  onClick={() => s.mixed ? useArchive.getState().open(s.id) : setModal({ type: 'curateSource', sourceId: s.id })}
                 >
                   <Sparkles size={12} /> 整理提炼
                 </button>
-                <button className="btn xs" onClick={() => resync(s.id)}>
+                <button className="btn xs" onClick={() => s.mixed ? useArchive.getState().open(s.id,{action:'scan'}) : resync(s.id)}>
                   <RefreshCw size={12} /> 同步
                 </button>
               </div>

@@ -19,6 +19,7 @@
     "dist:win": "npm run build && electron-builder --win"
   },
   "dependencies": {
+    "@xmldom/xmldom": "^0.8.15",
     "better-sqlite3": "^11.7.0",
     "chokidar": "^4.0.3",
     "docx": "^9.1.1",
