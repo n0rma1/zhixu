@@ -424,7 +424,7 @@ const WizardModalInner: React.FC<{
 
         <div className="m-foot">
           <span className="subtle" style={{ marginRight: 'auto' }}>
-            当前引擎：{activeProvider?.name || '本地 CCR'}
+            当前引擎：{activeProvider?.name || '本地 Claude Code CLI'}
           </span>
           {step === 1 && (
             <>

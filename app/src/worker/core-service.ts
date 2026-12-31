@@ -58,6 +58,7 @@ import { confirmPersonalKnowledge, extractPersonalKnowledge } from './ingestion/
 import { buildPromotePreview, confirmPromoteCard } from './ingestion/promote'
 import { curateSelectedFiles, previewDirectoryScan, syncDataSource } from './ingestion/scanner'
 import { SourceWatcherManager } from './ingestion/watcher'
+import { discoverClaudeBinary } from './models/cli-discovery'
 import { ModelGateway, type SecretResolver } from './models/gateway'
 
 export type EventEmitterFn = (event: string, payload: unknown) => void
@@ -111,6 +112,12 @@ export class ZhixuCoreService {
     this.dbCtx.close()
   }
 
+  private listModelProviders() {
+    return this.repos.settings.listProviders().map(p => p.type === 'ccr'
+      ? { ...p, detectedBinPath: discoverClaudeBinary(p.config.binPath) || undefined }
+      : p)
+  }
+
   getBootstrap(): BootstrapPayload {
     const cards = this.repos.kb.listCards({ status: 'active' })
     return {
@@ -128,7 +135,7 @@ export class ZhixuCoreService {
       deliverables: this.repos.deliverables.listDeliverables(),
       planTasks: this.repos.plan.listTasks(),
       todos: this.repos.plan.listTodos(),
-      providers: this.repos.settings.listProviders(),
+      providers: this.listModelProviders(),
       taskRoutes: this.repos.settings.getTaskRoutes(),
       assistantSessions: this.repos.plan.listAssistantSessions(),
       assistantMessages: this.repos.plan.listAssistantMessages(),
@@ -829,7 +836,7 @@ export class ZhixuCoreService {
 
       // ==================== Models & Settings ====================
       case IPC_CHANNELS.MODEL_LIST_PROVIDERS:
-        return this.repos.settings.listProviders()
+        return this.listModelProviders()
       case IPC_CHANNELS.MODEL_UPSERT_PROVIDER: {
         const parsed = ProviderUpsertSchema.parse(p)
         const encrypted =
@@ -1016,7 +1023,7 @@ export class ZhixuCoreService {
           title,
           mode: 'doc',
           status: 'draft',
-          modelUsed: defProv?.name || '本地 CCR',
+          modelUsed: defProv?.name || '本地 Claude Code CLI',
           inputs: { env: '测试/生产排查', severity: 'P1 严重' },
           content: {
             sections: [

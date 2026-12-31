@@ -207,6 +207,8 @@ const AddProviderModal: React.FC = () => {
   const { closeModal, invoke, bootstrap, toast } = useAppStore()
   const [name, setName] = useState('')
   const [type, setType] = useState<ProviderType>('openai')
+  const [claudePath, setClaudePath] = useState('')
+  const isClaude = type === 'ccr'
   const [endpoint, setEndpoint] = useState('https://api.openai.com/v1')
   const [model, setModel] = useState('gpt-4o')
   const [apiKey, setApiKey] = useState('')
@@ -214,16 +216,17 @@ const AddProviderModal: React.FC = () => {
 
   const submit = async () => {
     if (!name.trim()) return toast('请填写模型显示名称')
-    await invoke(IPC_CHANNELS.MODEL_UPSERT_PROVIDER, {
+    const saved = await invoke(IPC_CHANNELS.MODEL_UPSERT_PROVIDER, {
       name: name.trim(),
       type,
-      config: { endpoint, model, desc: `自定义 ${type.toUpperCase()} 模型配置` },
-      apiKey: apiKey.trim() || undefined,
-      maskEnabled
+      config: isClaude ? { binPath: claudePath.trim() } : { endpoint, model, desc: `自定义 ${type.toUpperCase()} 模型配置` },
+      apiKey: isClaude ? undefined : apiKey.trim() || undefined,
+      maskEnabled: isClaude ? false : maskEnabled
     })
+    if (!saved) return
     await bootstrap()
     closeModal()
-    toast(`已新增模型提供方「${name}」，API Key 已加密存入系统密钥链`)
+    toast(`已新增模型提供方「${name}」`)
   }
 
   return (
@@ -248,29 +251,39 @@ const AddProviderModal: React.FC = () => {
                 <option value="anthropic">Anthropic 兼容 API</option>
                 <option value="gemini">Google Gemini API</option>
                 <option value="ollama">本地 Ollama</option>
-                <option value="ccr">本地 CCR 网关</option>
+                <option value="ccr">本地 Claude Code CLI</option>
                 <option value="codex">本地 Codex CLI</option>
               </select>
             </label>
           </div>
-          <div className="grid2">
+          {isClaude ? (
             <label className="field">
-              <span>Base URL / 可执行路径</span>
-              <input type="text" value={endpoint} onChange={(e) => setEndpoint(e.target.value)} />
+              <span>Claude Code 可执行路径（留空自动探测）</span>
+              <input type="text" value={claudePath} onChange={(e) => setClaudePath(e.target.value)}
+                placeholder="填写 claude 可执行文件的绝对路径" />
             </label>
-            <label className="field">
-              <span>模型 ID</span>
-              <input type="text" value={model} onChange={(e) => setModel(e.target.value)} />
-            </label>
-          </div>
-          <label className="field">
-            <span>API Key（经系统密钥链加密存储，绝不明文落盘）</span>
-            <input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="sk-..." />
-          </label>
-          <label className="row gap6" style={{ fontSize: 12.5 }}>
-            <input type="checkbox" checked={maskEnabled} onChange={(e) => setMaskEnabled(e.target.checked)} />
-            启用云端发送前自动脱敏与流式还原
-          </label>
+          ) : (
+            <>
+              <div className="grid2">
+                <label className="field">
+                  <span>Base URL / 可执行路径</span>
+                  <input type="text" value={endpoint} onChange={(e) => setEndpoint(e.target.value)} />
+                </label>
+                <label className="field">
+                  <span>模型 ID</span>
+                  <input type="text" value={model} onChange={(e) => setModel(e.target.value)} />
+                </label>
+              </div>
+              <label className="field">
+                <span>API Key（经系统密钥链加密存储，绝不明文落盘）</span>
+                <input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="sk-..." />
+              </label>
+              <label className="row gap6" style={{ fontSize: 12.5 }}>
+                <input type="checkbox" checked={maskEnabled} onChange={(e) => setMaskEnabled(e.target.checked)} />
+                启用云端发送前自动脱敏与流式还原
+              </label>
+            </>
+          )}
         </div>
         <div className="m-foot">
           <button className="btn" onClick={closeModal}>

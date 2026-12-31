@@ -649,7 +649,7 @@
 
     <button class="status-pill" id="btnQuickModel" title="点击快速切换模型引擎">
       <span class="status-dot" id="modelDot"></span>
-      <span id="topModelTxt">本地 CCR · 监听 3 目录</span>
+      <span id="topModelTxt">本地 Claude Code CLI · 监听 3 目录</span>
     </button>
 
     <button class="icon-btn" id="btnOnboarding" title="新手操作指引（快速上手 4 步）">
@@ -1118,7 +1118,7 @@
       deliverables: [
         {
           id: 'd-spec', projectId: 'p1', templateId: 'tpl-spec', title: 'A 项目 · 交付需求规格书', mode: 'doc',
-          status: 'confirmed', version: 2, qaScore: 94, model: '本地 CCR', updated: '今天 11:20',
+          status: 'confirmed', version: 2, qaScore: 94, model: '本地 Claude Code CLI', updated: '今天 11:20',
           sections: [
             { title: '1. 项目背景与范围基线', body: '本项目基于标准产品 V4.2 开展实施，覆盖多组织采购审批、库存齐套校验与外部 ERP 双向同步。所有定制点严格对照差异矩阵，优先复用标准配置项。[1]' },
             { title: '2. 核心审批流程与阈值规则', body: '常规采购单据按金额分级流转：单笔 ≤ 50,000 元走部门确认；超过 50,000 元补充复核。【待确认：代码仓库 L142 最新已调整为 20,000 元，需统一口径】[2]' },
@@ -1135,12 +1135,12 @@
           ],
           versions: [
             { num: 2, time: '今天 11:20', summary: '补充第 3 章验收口径并锁定三层知识快照' },
-            { num: 1, time: '昨天 17:40', summary: '按锁定大纲首次生成初稿（本地 CCR）' }
+            { num: 1, time: '昨天 17:40', summary: '按锁定大纲首次生成初稿（本地 Claude Code CLI）' }
           ]
         },
         {
           id: 'd-est', projectId: 'p2', templateId: 'tpl-est', title: 'B 项目 · 工作量评估表', mode: 'table', tableType: 'estimate',
-          status: 'draft', version: 1, qaScore: 91, model: '本地 CCR', updated: '今天 09:45',
+          status: 'draft', version: 1, qaScore: 91, model: '本地 Claude Code CLI', updated: '今天 09:45',
           riskPct: 15,
           rows: [
             { name: '主数据与组织权限配置', kind: '参数配置', pm: 2, dev: 2, qa: 1, price: 2200, note: '标准能力配置' },
@@ -1177,7 +1177,7 @@
         },
         {
           id: 'd-test', projectId: 'p1', templateId: 'tpl-test', title: 'A 项目 · UAT 核心测试用例表', mode: 'table', tableType: 'generic',
-          status: 'draft', version: 1, qaScore: 90, model: '本地 CCR', updated: '昨天 15:20',
+          status: 'draft', version: 1, qaScore: 90, model: '本地 Claude Code CLI', updated: '昨天 15:20',
           cols: ['用例编号', '所属模块', '测试场景与步骤', '预期结果', '执行状态'],
           rows: [
             ['TC-001', '采购审批', '提交低于阈值的常规采购单', '直接路由部门主管，审批后生效', '通过'],
@@ -1213,7 +1213,7 @@
         { id: 'td4', projectId: 'p1', title: '跟进客户 IT 开通 ERP 测试环境联调账号', sourceType: 'meeting', dueDate: '2026-12-29', done: true, refType: 'deliverable', refId: 'd-spec' }
       ],
       providers: [
-        { id: 'prov-ccr', name: '本地 CCR（Claude Code Router）', type: 'ccr', isDefault: true, maskEnabled: false, hasApiKey: false, config: { endpoint: 'http://127.0.0.1:3456/v1/messages', mode: 'gateway', desc: '默认首选，零重复配置 API Key，直接复用本机 CCR 路由' } },
+        { id: 'prov-ccr', name: '本地 Claude Code CLI', type: 'ccr', isDefault: true, maskEnabled: false, hasApiKey: false, config: { binPath: '', desc: '直接运行 claude -p，使用本机 Claude Code 的登录与模型配置。' } },
         { id: 'prov-codex', name: '本地 Codex CLI（只读沙箱）', type: 'codex', isDefault: false, maskEnabled: false, hasApiKey: false, config: { binPath: '/usr/local/bin/codex', args: 'exec --json --ephemeral --sandbox read-only -', desc: '适合代码仓库深度解析、详细设计对齐源码与技术排查' } },
         { id: 'prov-cloud', name: '云端强模型 API（OpenAI 兼容）', type: 'openai', isDefault: false, maskEnabled: true, hasApiKey: true, config: { endpoint: 'https://api.openai.com/v1', model: 'gpt-4o', desc: '支持云端发送前自动脱敏与流式占位符还原' } }
       ],
@@ -3092,7 +3092,7 @@
           <!-- 1. Providers -->
           <div class="card">
             <div class="card-hd">
-              <div><h2>1. 模型提供方配置（Provider）</h2><div class="sub">默认调用本地 CCR，内置一键切换 Codex 只读沙箱或配置任意云端 API（API Key 加密存系统密钥链）</div></div>
+              <div><h2>1. 模型提供方配置（Provider）</h2><div class="sub">默认调用本地 Claude Code CLI，内置一键切换 Codex 只读沙箱或配置任意云端 API（API Key 加密存系统密钥链）</div></div>
               <button class="btn-primary btn-sm" id="btnAddProv2">+ 新增模型</button>
             </div>
             <div class="grid-3">
@@ -3104,8 +3104,10 @@
                   </div>
                   <div class="ct-sub">${p.config.desc || ''}</div>
                   ${p.type === 'ccr' ? `
-                    <label class="field"><span>CCR 网关地址</span><input class="inp sm" value="${p.config.endpoint}" data-prov-cfg="${p.id}:endpoint" /></label>
-                    <label class="field"><span>对接模式</span><select class="sel sm" data-prov-cfg="${p.id}:mode"><option value="gateway" ${p.config.mode === 'gateway' ? 'selected' : ''}>本地网关直连（推荐）</option><option value="cli" ${p.config.mode === 'cli' ? 'selected' : ''}>CLI 子进程模式</option></select></label>
+                    <label class="field"><span>Claude Code 可执行路径（留空自动探测）</span>
+                      <input class="inp sm" value="${libEscape(p.config.binPath || '')}" placeholder="/usr/local/bin/claude" data-prov-cfg="${p.id}:binPath" />
+                      <span class="ct-sub">${p.config.binPath && p.config.binPath !== '/usr/local/bin/claude' ? '未找到 Claude Code CLI，请检查路径或安装 Claude Code。' : '已找到 /usr/local/bin/claude'}</span>
+                    </label>
                   ` : p.type === 'codex' ? `
                     <label class="field"><span>Codex 路径</span><input class="inp sm" value="${p.config.binPath}" data-prov-cfg="${p.id}:binPath" /></label>
                     <label class="field"><span>参数（强制只读沙箱）</span><input class="inp sm" value="${p.config.args}" data-prov-cfg="${p.id}:args" /></label>
@@ -3341,10 +3343,11 @@
         const [pid, key] = el.dataset.provCfg.split(':');
         const p = STATE.providers.find(x => x.id === pid);
         if (p) p.config[key] = el.value;
+        if (p?.type === 'ccr') render();
       }));
       $$('[data-test-prov]').forEach(b => b.addEventListener('click', () => {
         const prov = STATE.providers.find(p => p.id === b.dataset.testProv);
-        if (prov?.type === 'codex' || prov?.type === 'ccr') return demoLiveModelCall(b, prov.type);
+        if (prov?.type === 'codex' || prov?.type === 'ccr') return demoLiveModelCall(b, prov);
         showToast('✓ 连通正常（延迟 38ms）');
       }));
       $$('[data-task-route]').forEach(s => s.addEventListener('change', () => {
@@ -3954,20 +3957,32 @@
       openModal('模型配置', '新增模型提供方（Provider）', `
         <div class="grid-2">
           <label class="field"><span>显示名称 *</span><input class="inp sm" id="apName" placeholder="如：DeepSeek / 通义千问 / Claude" /></label>
-          <label class="field"><span>协议类型</span><select class="sel sm" id="apType"><option value="openai">OpenAI 兼容 API</option><option value="anthropic">Anthropic 兼容 API</option><option value="gemini">Google Gemini API</option><option value="ollama">本地 Ollama</option><option value="ccr">本地 CCR 网关</option><option value="codex">本地 Codex CLI</option></select></label>
+          <label class="field"><span>协议类型</span><select class="sel sm" id="apType"><option value="openai">OpenAI 兼容 API</option><option value="anthropic">Anthropic 兼容 API</option><option value="gemini">Google Gemini API</option><option value="ollama">本地 Ollama</option><option value="ccr">本地 Claude Code CLI</option><option value="codex">本地 Codex CLI</option></select></label>
         </div>
+        <label class="field" id="apClaudeField" style="display:none"><span>Claude Code 可执行路径（留空自动探测）</span><input class="inp sm" id="apClaudePath" placeholder="/usr/local/bin/claude" /></label>
+        <div class="stack" id="apApiFields">
         <div class="grid-2">
           <label class="field"><span>Base URL / 可执行路径</span><input class="inp sm" id="apUrl" value="https://api.openai.com/v1" /></label>
           <label class="field"><span>模型 ID</span><input class="inp sm" id="apModel" value="gpt-4o" /></label>
         </div>
         <label class="field"><span>API Key（经 macOS Keychain / Windows DPAPI 加密存储）</span><input class="inp sm" type="password" id="apKey" placeholder="sk-..." /></label>
         <label class="switch"><input type="checkbox" id="apMask" checked /> 启用云端发送前自动脱敏与流式还原</label>
+        </div>
       `, `<span class="ct-sub">绝不明文落盘密钥</span><div class="row"><button class="btn-ghost" id="mCan">取消</button><button class="btn-primary" id="mOk">保存提供方</button></div>`, true);
+      $('#apType').onchange = () => {
+        const cli = $('#apType').value === 'ccr';
+        $('#apClaudeField').style.display = cli ? '' : 'none';
+        $('#apApiFields').style.display = cli ? 'none' : '';
+      };
       $('#mCan').addEventListener('click', closeModal);
       $('#mOk').addEventListener('click', () => {
         const name = $('#apName').value.trim();
         if (!name) return showToast('请填写模型显示名称');
-        STATE.providers.push({ id: 'prov-' + Date.now(), name, type: $('#apType').value, isDefault: false, maskEnabled: $('#apMask').checked, hasApiKey: true, config: { endpoint: $('#apUrl').value, model: $('#apModel').value, desc: '自定义模型配置' } });
+        const type = $('#apType').value;
+        const cli = type === 'ccr';
+        const config = cli ? { binPath: $('#apClaudePath').value.trim(), desc: '直接运行 claude -p，使用本机 Claude Code 的登录与模型配置。' }
+          : { endpoint: $('#apUrl').value, model: $('#apModel').value, desc: '自定义模型配置' };
+        STATE.providers.push({ id: 'prov-' + Date.now(), name, type, isDefault: false, maskEnabled: !cli && $('#apMask').checked, hasApiKey: !cli && !!$('#apKey').value, config });
         closeModal(); render(); showToast(`已新增模型「${name}」`);
       });
     }
@@ -4212,14 +4227,17 @@
     }
 
     // 18. 按项目与产品分批 AI 抽取个人知识弹窗（支持收起至右下角任务队列并恢复草稿）
-    function demoLiveModelCall(button, providerType) {
+    function demoLiveModelCall(button, provider) {
+      if (provider.type === 'ccr' && provider.config.binPath && provider.config.binPath !== '/usr/local/bin/claude') {
+        return showToast('未找到 Claude Code CLI，请检查路径或安装 Claude Code。');
+      }
       button.disabled = true;
       button.textContent = '检测中…';
       setTimeout(() => {
         button.disabled = false;
         button.textContent = '测试实际调用';
         const result = $('#peProbeResult');
-        const message = providerType === 'ccr'
+        const message = provider.type === 'ccr'
           ? '实际调用通过 · 通道：本机 Claude Code CLI（/usr/local/bin/claude，已禁用无关 skills/MCP）'
           : '模拟测试通过 · 已收到预期 JSON · 实际路径 /usr/local/bin/codex';
         if (result && button.id === 'peProbe') result.textContent = message;
@@ -4303,7 +4321,7 @@
         `);
 
         $('#peModel')?.addEventListener('change', e => { job.providerId = e.target.value; draw(); });
-        $('#peProbe')?.addEventListener('click', e => demoLiveModelCall(e.currentTarget, STATE.providers.find(p => p.id === job.providerId)?.type));
+        $('#peProbe')?.addEventListener('click', e => demoLiveModelCall(e.currentTarget, STATE.providers.find(p => p.id === job.providerId)));
         $('#peFail')?.addEventListener('click', () => {
           job.failedProvider = STATE.providers.find(p=>p.id===job.providerId)?.name;
           job.status = 'failed'; draw(); renderJobWidget();
@@ -4380,7 +4398,7 @@
         {
           title: '1. 检查本地模型引擎与隐私策略',
           done: STATE.providers.some(p => p.isDefault),
-          summary: '优先使用本机 Codex CLI / CCR 网关（原始文档不出本机），云端 API 支持发送前自动脱敏。',
+          summary: '本机 Codex CLI 和 Claude Code CLI 使用各自的登录与模型配置，云端 API 支持发送前自动脱敏。',
           points: ['顶部右上角引擎胶囊一键切换默认引擎并同步路由', 'API Key 经 macOS Keychain / Windows DPAPI 加密存储', '支持本地离线确定性编目与开源文档预览'],
           cta: '快速切换 / 测试模型引擎 →',
           run: () => { closeModal(); openQuickModelModal(); }
@@ -4530,7 +4548,7 @@
         const id = 'd-des-' + Date.now();
         STATE.deliverables.unshift({
           id, projectId: 'p1', templateId: 'tpl-design', title: 'A 项目 · 核心模块详细设计文档', mode: 'doc',
-          status: 'draft', version: 1, qaScore: 96, model: 'Codex + CCR', updated: '刚刚',
+          status: 'draft', version: 1, qaScore: 96, model: 'Codex + Claude Code CLI', updated: '刚刚',
           sections: [
             { title: '1. 模块架构与边界', body: '承接《A 项目 · 交付需求规格书 V2》，严格依托 V4.2 扩展机制实现。[1]' },
             { title: '2. 审批规则与源码对齐', body: '已对齐 src/order/OrderApprovalService.java:L142 并抽象为后台可配置参数。[2]' },
@@ -4586,7 +4604,7 @@
         if (ch.action === 'ask') triggerAiQuery(ch.val);
         else if (ch.action === 'archiveDebug') {
           const id = 'd-dbg-' + Date.now();
-          STATE.deliverables.unshift({ id, projectId: 'p1', templateId: 'tpl-spec', title: '问题排查报告 · 2026-12-30', mode: 'doc', status: 'draft', version: 1, qaScore: 92, model: '本地 CCR', updated: '刚刚', sections: [{ title: '1. 现象与根因定位', body: ch.val }], citations: [{ idx: 1, tier: 'personal', title: '跨系统接口 15% 联调缓冲经验', origin: '个人通用层/复盘库 #04' }], openItems: [], versions: [{ num: 1, time: '刚刚', summary: '由 AI 助手问题排查会话一键归档' }] });
+          STATE.deliverables.unshift({ id, projectId: 'p1', templateId: 'tpl-spec', title: '问题排查报告 · 2026-12-30', mode: 'doc', status: 'draft', version: 1, qaScore: 92, model: '本地 Claude Code CLI', updated: '刚刚', sections: [{ title: '1. 现象与根因定位', body: ch.val }], citations: [{ idx: 1, tier: 'personal', title: '跨系统接口 15% 联调缓冲经验', origin: '个人通用层/复盘库 #04' }], openItems: [], versions: [{ num: 1, time: '刚刚', summary: '由 AI 助手问题排查会话一键归档' }] });
           STATE.aiCanvas = null; STATE.view = 'deliverables'; STATE.activeDeliverableId = id; toggleSheet(false); render();
           showToast('已归档为《问题排查报告》并在工作室打开');
         }

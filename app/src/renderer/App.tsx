@@ -208,7 +208,7 @@ export const App: React.FC = () => {
         >
           <span className={`status-dot ${dotCls}`} />
           <span className="ellipsis" style={{ maxWidth: 210 }}>
-            {(activeProvider?.name || '本地 CCR').split('（')[0]} · 监听 {sources.length} 目录
+            {(activeProvider?.name || '本地 Claude Code CLI').split('（')[0]} · 监听 {sources.length} 目录
           </span>
         </button>
 

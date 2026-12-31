@@ -213,7 +213,7 @@ export async function generateDeliverablePipeline(
     ]
     content = { pptTheme: settings.pptSkill.theme || 'navy', slides }
   } else {
-    // Document or Prototype: try sectioned streaming via ModelGateway, fall back gracefully if local CCR/Codex is offline
+    // Document or Prototype: try sectioned streaming via ModelGateway, fall back gracefully if local Claude/Codex is offline
     const generatedSections: Array<{ title: string; body: string }> = []
     let gatewayReachable = true
 
@@ -412,7 +412,7 @@ export function convertDeliverableToPpt(repos: Repositories, deliverableId: stri
       sub: `由文档《${src.title}》V${src.currentVersionNum} 通过 ppt-master 一键提炼生成`,
       bullets: [
         `所属项目：${project?.name || '通用'}`,
-        `生成引擎：${defProv?.name || '本地 CCR'} + ppt-master Skill`,
+        `生成引擎：${defProv?.name || '本地 Claude Code CLI'} + ppt-master Skill`,
         '支持导出 16:9 原生可编辑 DrawingML (.pptx)'
       ],
       note: `由上游交付物《${src.title}》自动提炼转换而成。`
@@ -442,7 +442,7 @@ export function convertDeliverableToPpt(repos: Repositories, deliverableId: stri
     title: `${src.title}（PPT汇报版）`,
     mode: 'ppt',
     status: 'draft',
-    modelUsed: `${defProv?.name || '本地 CCR'} + ppt-master Skill`,
+    modelUsed: `${defProv?.name || '本地 Claude Code CLI'} + ppt-master Skill`,
     inputs: { audience: '评审团队', theme: settings.pptSkill.theme },
     content,
     openItems: [],

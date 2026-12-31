@@ -35,22 +35,22 @@ export interface DefaultProviderSeed {
   config: Record<string, unknown>
 }
 
+export const CLAUDE_CLI_NAME = '本地 Claude Code CLI'
+export const CLAUDE_CLI_DESC = '直接运行 claude -p，使用本机 Claude Code 的登录与模型配置。'
+
 export const DEFAULT_PROVIDERS: DefaultProviderSeed[] = [
   {
     id: 'ccr',
-    name: '本地 CCR / Claude Code CLI',
+    name: CLAUDE_CLI_NAME,
     type: 'ccr',
     isDefault: true,
     maskEnabled: false,
     status: 'online',
     config: {
-      endpoint: 'http://127.0.0.1:3456/v1/messages',
-      mode: 'gateway',
-      routeModel: 'default',
-      cliCmd: '',
+      binPath: '',
       timeoutMs: 180000,
       maxConcurrency: 3,
-      desc: '默认模型引擎：优先直连本机 CCR 网关，未启动网关时自动探测并回退本机 ccr / claude CLI 非交互调用。'
+      desc: CLAUDE_CLI_DESC
     }
   },
   {

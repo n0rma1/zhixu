@@ -90,7 +90,7 @@ export const OnboardingModal: React.FC = () => {
       doneLabel: activeProvider ? `当前默认：${activeProvider.name.split('（')[0]}` : '待配置',
       icon: <Cpu size={18} />,
       highlights: [
-        '优先推荐使用本机 Codex CLI 或 CCR 网关，项目原始资料不出本机。',
+        '本地 Claude Code CLI 和 Codex CLI 直接使用各自的登录配置，模型请求按 CLI 配置发送。',
         '若配置 OpenAI / Claude / Gemini 等云端 API，支持发送前自动脱敏与流式还原。',
         '点击顶部右上角引擎胶囊可随时一键切换模型并测试连通性。'
       ],

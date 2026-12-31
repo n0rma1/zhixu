@@ -435,9 +435,6 @@ export interface TodoItem {
 
 export interface ModelProviderConfig {
   endpoint?: string
-  mode?: 'gateway' | 'cli'
-  routeModel?: string
-  cliCmd?: string
   binPath?: string
   args?: string
   model?: string
@@ -452,6 +449,7 @@ export interface ModelProvider {
   name: string
   type: ProviderType
   config: ModelProviderConfig
+  detectedBinPath?: string
   hasApiKey: boolean
   isDefault: boolean
   maskEnabled: boolean

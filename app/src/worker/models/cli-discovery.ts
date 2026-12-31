@@ -157,54 +157,17 @@ export function discoverCodexBinary(configuredPath?: string): string | null {
   return null
 }
 
-export interface DiscoveredClaudeCli {
-  kind: 'ccr' | 'claude'
-  binPath: string
-}
-
-/**
- * Discovers local CCR CLI (`ccr`) or Claude Code CLI (`claude` / `claude-haha` / VS Code native binary).
- */
-export function discoverCcrOrClaudeCli(configuredCmd?: string): DiscoveredClaudeCli | null {
-  const customFirst = configuredCmd?.trim().split(/\s+/)[0]
-  if (customFirst && customFirst !== 'ccr') {
-    if (isExecutableFile(customFirst)) {
-      return { kind: customFirst.includes('ccr') ? 'ccr' : 'claude', binPath: customFirst }
-    }
+// Only accept a Claude executable, never a router command or shell arguments.
+export function discoverClaudeBinary(configuredPath?: string): string | null {
+  const bin = configuredPath?.trim()
+  if (bin && bin !== 'claude') {
+    if (!path.isAbsolute(bin) || !/^claude(?:\.exe|\.cmd)?$/i.test(path.basename(bin))) return null
+    return isExecutableFile(bin) ? bin : null
   }
-
-  const ccrBin = findExecutableInEnvPath(
-    process.platform === 'win32' ? ['ccr.cmd', 'ccr.exe', 'ccr'] : ['ccr']
-  )
-  if (ccrBin) return { kind: 'ccr', binPath: ccrBin }
-
-  const claudeBin = findExecutableInEnvPath(
-    process.platform === 'win32'
-      ? ['claude.cmd', 'claude.exe', 'claude']
-      : ['claude', 'claude-haha']
-  )
-  if (claudeBin) return { kind: 'claude', binPath: claudeBin }
-
-  const vsClaude = findInVsCodeExtensions('anthropic.claude-code-', [
+  return findExecutableInEnvPath(
+    process.platform === 'win32' ? ['claude.exe', 'claude.cmd', 'claude'] : ['claude']
+  ) || findInVsCodeExtensions('anthropic.claude-code-', [
     'resources/native-binary/claude',
     'resources/native-binary/claude.exe'
   ])
-  if (vsClaude) return { kind: 'claude', binPath: vsClaude }
-
-  return null
-}
-
-/**
- * Reads optional ~/.claude-code-router/config.json to detect a user-configured CCR port.
- */
-export function detectCcrConfigPort(): number | null {
-  try {
-    const cfgPath = path.join(os.homedir(), '.claude-code-router', 'config.json')
-    if (!fs.existsSync(cfgPath)) return null
-    const data = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { PORT?: number; port?: number }
-    const port = Number(data.PORT ?? data.port)
-    return Number.isFinite(port) && port > 0 ? port : null
-  } catch {
-    return null
-  }
 }

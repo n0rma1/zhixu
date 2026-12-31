@@ -65,8 +65,8 @@ export function detectComposerIntent(
   const defProv = repos.settings.getDefaultProvider()
   const recommendedEngine =
     template?.mode === 'ppt'
-      ? `${defProv?.name || '本地 CCR'} + ppt-master Skill`
-      : defProv?.name || '本地 CCR'
+      ? `${defProv?.name || '本地 Claude Code CLI'} + ppt-master Skill`
+      : defProv?.name || '本地 Claude Code CLI'
 
   return {
     hasInput: Boolean(t),

@@ -1,5 +1,5 @@
 import type Database from 'better-sqlite3'
-import { DEFAULT_APP_SETTINGS } from '../../../shared/constants/seed'
+import { CLAUDE_CLI_DESC, CLAUDE_CLI_NAME, DEFAULT_APP_SETTINGS } from '../../../shared/constants/seed'
 import type {
   AppSettings,
   ModelProvider,
@@ -254,11 +254,28 @@ export class SettingsRepository {
   }
 
   private mapProvider(r: Record<string, unknown>): ModelProvider {
+    const type = r.type as ProviderType
+    let name = String(r.name)
+    let config = safeJsonParse<ModelProviderConfig>(String(r.config_json), {})
+    if (type === 'ccr') {
+      // Read legacy rows without rewriting stored secrets, default flags or task routes.
+      if (r.id === 'ccr' && ['本地 CCR（Claude Code Router）', '本地 CCR / Claude Code CLI', '本地 CCR'].includes(name)) {
+        name = CLAUDE_CLI_NAME
+      }
+      const legacy = (config as { cliCmd?: string }).cliCmd?.trim().replace(/\s+-p$/, '')
+      const oldPath = legacy && /[\\/]claude(?:\.exe|\.cmd)?$/i.test(legacy) ? legacy : ''
+      config = {
+        binPath: config.binPath ?? oldPath,
+        timeoutMs: config.timeoutMs,
+        maxConcurrency: config.maxConcurrency,
+        desc: CLAUDE_CLI_DESC
+      }
+    }
     return {
       id: String(r.id),
-      name: String(r.name),
-      type: r.type as ProviderType,
-      config: safeJsonParse<ModelProviderConfig>(String(r.config_json), {}),
+      name,
+      type,
+      config,
       hasApiKey: Boolean(r.api_key_encrypted),
       isDefault: Boolean(r.is_default),
       maskEnabled: Boolean(r.mask_enabled),

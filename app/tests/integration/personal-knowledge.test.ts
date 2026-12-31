@@ -99,7 +99,7 @@ it('reports upstream errors without leaking the response and retries with a task
   const { a, kb } = setup()
   const routes = service.repos.settings.getTaskRoutes()
   const model = vi.spyOn(service.gateway, 'completeText')
-    .mockRejectedValueOnce(new Error('CCR 网关请求失败 (HTTP 502): PRIVATE_DATA'))
+    .mockRejectedValueOnce(new Error('Claude Code HTTP 502: PRIVATE_DATA'))
     .mockResolvedValueOnce({ providerName: 'codex', text: '{"items":[{"index":1,"title":"联调","content":"核对字段"}]}' })
   const extract = (providerId?: string) => service.handleRpc(IPC.KB_EXTRACT_PERSONAL, { cardIds: [a.id], providerId })
   await expect(extract()).rejects.toThrow(/^模型上游服务暂时不可用（HTTP 502）。请稍后重试，或更换本次抽取模型。$/)
@@ -125,7 +125,7 @@ it('distinguishes timeout, empty response, authentication, and rate limiting', a
   }
 })
 
-it('uses the configured provider timeout for CCR, Codex, and Cloud across override or extract route', async () => {
+it('uses the configured provider timeout for Claude CLI, Codex, and Cloud across override or extract route', async () => {
   const { a } = setup()
   vi.spyOn(service.gateway, 'completeText').mockRejectedValue(new DOMException('Timeout', 'TimeoutError'))
   const extract = (providerId?: string) => service.handleRpc(IPC.KB_EXTRACT_PERSONAL, { cardIds: [a.id], providerId })

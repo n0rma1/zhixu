@@ -1,7 +1,7 @@
 import { Readable } from 'node:stream'
-import { expect, it, vi } from 'vitest'
+import { expect, it } from 'vitest'
 import type { ModelProvider } from '../../src/shared/types/domain'
-import { buildClaudeArgs, CcrProviderAdapter, readClaudeResult } from '../../src/worker/models/providers/ccr'
+import { buildClaudeArgs, ClaudeProviderAdapter, readClaudeResult } from '../../src/worker/models/providers/claude'
 
 const retry = '{"type":"system","subtype":"api_retry","error_status":502}\n'
 const success = JSON.stringify({ type: 'result', subtype: 'success', result: '{"items":[]}' })
@@ -42,39 +42,23 @@ it('builds slim Claude CLI args that disable slash skills, MCP plugins, tools, a
   expect(plain).not.toContain('--verbose')
 })
 
-it('healthCheck verifies real gateway call and classifies upstream HTTP 502 transparently', async () => {
-  const provider: ModelProvider = {
-    id: 'ccr',
-    name: '本地 CCR',
-    type: 'ccr',
-    config: { endpoint: 'http://127.0.0.1:3456/v1/messages', mode: 'gateway' },
-    hasApiKey: false,
-    isDefault: true,
-    maskEnabled: false,
-    status: 'online',
-    createdAt: '',
-    updatedAt: ''
-  }
-  const adapter = new CcrProviderAdapter(provider, null) as unknown as {
-    healthCheck: () => Promise<{ ok: boolean; detail: string }>
-    probeGateway: () => Promise<{ ok: boolean; status?: number }>
-    streamViaGateway: () => AsyncGenerator<{ type: 'text' | 'done'; delta?: string }>
-  }
+const provider: ModelProvider = {
+  id: 'ccr',
+  name: '本地 Claude Code CLI',
+  type: 'ccr',
+  config: { binPath: '/missing/claude' },
+  hasApiKey: false,
+  isDefault: true,
+  maskEnabled: false,
+  status: 'online',
+  createdAt: '',
+  updatedAt: ''
+}
 
-  vi.spyOn(adapter, 'probeGateway').mockResolvedValue({ ok: true, status: 200 })
-  vi.spyOn(adapter, 'streamViaGateway').mockImplementation(async function* () {
-    yield { type: 'text', delta: '{"ok":true}' }
-    yield { type: 'done' }
-  })
-  const okRes = await adapter.healthCheck()
-  expect(okRes.ok).toBe(true)
-  expect(okRes.detail).toContain('CCR 本地网关')
-
-  vi.spyOn(adapter, 'streamViaGateway').mockImplementation(async function* () {
-    throw new Error('CCR 网关请求失败 (HTTP 502): SECRET_BODY')
-  })
-  const failRes = await adapter.healthCheck()
-  expect(failRes.ok).toBe(false)
-  expect(failRes.detail).toContain('HTTP 502')
-  expect(failRes.detail).not.toContain('SECRET_BODY')
+it('fails explicitly for an invalid CLI path instead of trying another transport', async () => {
+  for (const binPath of ['/missing/claude', 'ccr code -p', '/usr/local/bin/ccr', 'claude --verbose']) {
+    const adapter = new ClaudeProviderAdapter({ ...provider, config: { binPath } })
+    expect(await adapter.healthCheck()).toMatchObject({ ok: false, detail: expect.stringContaining('Claude Code CLI') })
+    await expect(adapter.streamChat({ taskType: 'qa', messages: [] })[Symbol.asyncIterator]().next()).rejects.toThrow('Claude Code CLI')
+  }
 })

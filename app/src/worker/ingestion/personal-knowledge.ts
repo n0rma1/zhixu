@@ -4,6 +4,7 @@ import { eligibleSource, extractionScope, EXTRACTION_BATCH_SIZE } from '../../sh
 import type { PersonalKnowledgeDraft } from '../../shared/types/domain'
 import type { Repositories } from '../db/seed'
 import { safeJsonParse } from '../db/utils'
+import { CLAUDE_CLI_NOT_FOUND } from '../models/providers/claude'
 import { CodexCliError } from '../models/providers/codex'
 import type { ModelGateway } from '../models/gateway'
 import { confirmPromoteCard, maskPersonalKnowledge } from './promote'
@@ -25,6 +26,7 @@ function extractionError(error: unknown, signal: AbortSignal, timeoutMs: number)
   }
   if (error instanceof CodexCliError) return error
   const message = error instanceof Error ? error.message : ''
+  if (message === CLAUDE_CLI_NOT_FOUND) return new Error(message)
   const code = message.match(/(?:HTTP\s*|API Error:\s*)([45]\d\d)\b/i)?.[1]
   if (code?.startsWith('5')) return new Error(`模型上游服务暂时不可用（HTTP ${code}）。请稍后重试，或更换本次抽取模型。`)
   if (code === '429') return new Error('模型请求受限（HTTP 429）。请稍后重试，或检查模型额度。')

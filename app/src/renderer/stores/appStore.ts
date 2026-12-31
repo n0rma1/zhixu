@@ -602,7 +602,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         s.setPage('kb')
         s.setKbTab('profile')
         navLabel = '知识与配置 · 个人档案与习惯'
-      } else if (/(模型|Codex|CCR|脱敏|API|系统设置|引擎|密钥)/i.test(topicText)) {
+      } else if (/(模型|Codex|Claude|脱敏|API|系统设置|引擎|密钥)/i.test(topicText)) {
         s.setPage('kb')
         s.setKbTab('settings')
         navLabel = '知识与配置 · 模型与系统设置'

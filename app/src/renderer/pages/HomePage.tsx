@@ -197,7 +197,7 @@ export const HomePage: React.FC = () => {
                 </option>
               ))}
             </select>
-            <span className="subtle">引擎：{activeProvider?.name || '本地 CCR'}</span>
+            <span className="subtle">引擎：{activeProvider?.name || '本地 Claude Code CLI'}</span>
             <button className="btn solid right" onClick={launchComposer}>
               <Sparkles size={14} /> 开始可控创作 →
             </button>
