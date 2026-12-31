@@ -61,6 +61,7 @@ export const IPC_CHANNELS = {
   KB_BATCH_APPROVE_QUEUE: 'kb:batchApproveQueue',
   KB_BATCH_REJECT_QUEUE: 'kb:batchRejectQueue',
   KB_LIST_CONFLICTS: 'kb:listConflicts',
+  KB_PREVIEW_CONFLICT_MERGE: 'kb:previewConflictMerge',
   KB_RESOLVE_CONFLICT: 'kb:resolveConflict',
   KB_PREVIEW_PROMOTE: 'kb:previewPromote',
   KB_CONFIRM_PROMOTE: 'kb:confirmPromote',

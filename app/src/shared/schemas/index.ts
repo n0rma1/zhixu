@@ -1,4 +1,17 @@
 import { z } from 'zod'
+import { CONFLICT_MODES } from '../types/domain'
+
+export const MergeContentSchema = z.object({
+  title: z.string().trim().min(1, '请填写整合标题'),
+  content: z.string().trim().min(1, '请填写整合内容')
+})
+
+export const ConflictResolutionSchema = z.object({
+  id: z.string().min(1),
+  mode: z.enum(CONFLICT_MODES),
+  note: z.string().optional(),
+  draft: MergeContentSchema.extend({ revision: z.string().min(1) }).optional()
+})
 
 export const WorkLineSchema = z.enum(['产品', '售前', '交付实施'])
 export const TemplateGroupSchema = z.enum(['产品', '售前', '交付实施', '通用能力'])

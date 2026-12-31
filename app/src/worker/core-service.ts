@@ -2,6 +2,7 @@ import fs from 'fs'
 import path from 'path'
 import { IPC_CHANNELS, IPC_EVENTS } from '../shared/ipc/channels'
 import {
+  ConflictResolutionSchema,
   GenerationStartSchema,
   PlanTaskUpsertSchema,
   ProjectCreateSchema,
@@ -48,6 +49,7 @@ import {
 } from './generation/pipeline'
 import { extractFullTextFromContent, extractReqIds, runDeterministicQaCheck } from './generation/qa-checker'
 import { parseSampleToTemplateDraft } from './generation/template-parser'
+import { previewConflictMerge } from './ingestion/conflict-merge'
 import { parseLocalFile } from './ingestion/parsers'
 import { buildDocumentRichPreview } from './ingestion/parsers/preview'
 import { buildPromotePreview, confirmPromoteCard } from './ingestion/promote'
@@ -449,13 +451,11 @@ export class ZhixuCoreService {
         }
       case IPC_CHANNELS.KB_LIST_CONFLICTS:
         return this.repos.kb.listConflicts('open')
+      case IPC_CHANNELS.KB_PREVIEW_CONFLICT_MERGE:
+        return previewConflictMerge(this.repos, this.gateway, String(p.id))
       case IPC_CHANNELS.KB_RESOLVE_CONFLICT: {
-        const mode = p.mode as 'replace' | 'coexist' | 'todo'
-        const cf = this.repos.kb.resolveConflict(
-          String(p.id),
-          mode,
-          typeof p.note === 'string' ? p.note : ''
-        )
+        const { id, mode, note, draft } = ConflictResolutionSchema.parse(p)
+        const cf = this.repos.kb.resolveConflict(id, mode, note, draft)
         if (mode === 'todo') {
           this.repos.plan.createTodo({
             projectId: cf.projectId,

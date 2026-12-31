@@ -15,6 +15,7 @@ import {
 import { TIER_LABELS } from '@shared/constants/playbooks'
 import { IPC_CHANNELS } from '@shared/ipc/channels'
 import type { KnowledgeCardType, KnowledgeTier } from '@shared/types/domain'
+import { ConflictActions } from '../components/ConflictActions'
 import { KeyDocsPanel } from '../components/KeyDocsPanel'
 import { useAppStore } from '../stores/appStore'
 import { SettingsPage } from './SettingsPage'
@@ -274,18 +275,6 @@ export const KbPage: React.FC = () => {
       await bootstrap()
       toast(`已批量将 ${res.created} 张知识卡片转为跟进待办`)
     }
-  }
-
-  const resolveConflict = async (id: string, mode: 'replace' | 'coexist' | 'todo') => {
-    await invoke(IPC_CHANNELS.KB_RESOLVE_CONFLICT, { id, mode })
-    await bootstrap()
-    toast(
-      mode === 'replace'
-        ? '已用新版替代并归档旧版（保留历史追溯链）'
-        : mode === 'coexist'
-          ? '已并存保留并记录适用条件'
-          : '已保留冲突并自动生成项目待办'
-    )
   }
 
   const syncSource = async (id: string) => {
@@ -757,7 +746,7 @@ export const KbPage: React.FC = () => {
             <div className="between wrap">
               <div>
                 <h3 style={{ fontSize: 14.5 }}>待人工裁决的口径冲突（{conflicts.length}）</h3>
-                <span className="subtle">严禁默默覆盖旧结论，请逐条选择「以新版替代 / 并存备注条件 / 转待办跟进」</span>
+                <span className="subtle">可采用新版、保留旧版、AI 整合、并存或转待办。AI 整合稿经你确认后才会生效。</span>
               </div>
             </div>
             <div className="stack gap10">
@@ -786,17 +775,7 @@ export const KbPage: React.FC = () => {
                     <strong>AI 裁决建议：</strong>
                     {cf.aiAdvice}
                   </div>
-                  <div className="row wrap gap8">
-                    <button className="btn solid sm" onClick={() => resolveConflict(cf.id, 'replace')}>
-                      以新版替代并归档旧版
-                    </button>
-                    <button className="btn soft sm" onClick={() => resolveConflict(cf.id, 'coexist')}>
-                      并存并备注适用条件
-                    </button>
-                    <button className="btn sm" onClick={() => resolveConflict(cf.id, 'todo')}>
-                      暂不裁决，转为项目待办
-                    </button>
-                  </div>
+                  <ConflictActions key={cf.oldCardId} id={cf.id} />
                 </div>
               ))}
               {conflicts.length === 0 && (

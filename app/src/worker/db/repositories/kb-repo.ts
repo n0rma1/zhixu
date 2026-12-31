@@ -1,6 +1,8 @@
 import type Database from 'better-sqlite3'
 import type {
   CatalogedFile,
+  ConflictMergeDraft,
+  ConflictMode,
   ConflictRecord,
   ConflictStatus,
   DataSource,
@@ -14,7 +16,7 @@ import type {
   WatchMode
 } from '../../../shared/types/domain'
 import { buildFtsMatchQuery, tokenizeCjkForFts } from '../fts'
-import { genId, nowIso, safeJsonParse } from '../utils'
+import { genId, nowIso, safeJsonParse, sha256Text } from '../utils'
 
 export function classifyDocumentCategory(relPath: string, docReason = ''): string {
   const text = `${relPath} ${docReason}`.toLowerCase()
@@ -734,7 +736,12 @@ export class KnowledgeRepository {
   }
 
   listQueue(): KnowledgeCard[] {
-    return this.listCards({ status: 'pending_review' })
+    // Conflict candidates must not be approved or rejected as legacy queue items.
+    const candidates = this.db.prepare(
+      "SELECT new_card_id FROM conflict_records WHERE status = 'open'"
+    ).all() as Array<{ new_card_id: string }>
+    const ids = new Set(candidates.map((row) => row.new_card_id))
+    return this.listCards({ status: 'pending_review' }).filter((card) => !ids.has(card.id))
   }
 
   reviewQueueItem(id: string, action: 'approve' | 'reject', edit?: { title?: string; content?: string }): KnowledgeCard {
@@ -852,37 +859,70 @@ export class KnowledgeRepository {
     return rows.map((r) => this.mapConflict(r))
   }
 
+  getOpenConflict(id: string) {
+    const cf = this.getConflict(id)
+    if (!cf || cf.status !== 'open') throw new Error('冲突已处理或不存在，请刷新后重试')
+    const { oldCard, newCard } = cf
+    if (!oldCard || !newCard || oldCard.status !== 'active' || newCard.status !== 'pending_review') {
+      throw new Error('冲突卡片状态已变化，请重新核对')
+    }
+    // Ignore usage counters, which may change as the user reads other documents.
+    const revision = sha256Text(JSON.stringify([oldCard, newCard].map((c) => [
+      c.id, c.title, c.content, c.cardType, c.applicableCondition, c.updatedAt
+    ])))
+    return { cf, oldCard, newCard, revision }
+  }
+
   resolveConflict(
     id: string,
-    mode: 'replace' | 'coexist' | 'todo',
-    resolutionNote = ''
+    mode: ConflictMode,
+    resolutionNote = '',
+    draft?: ConflictMergeDraft
   ): ConflictRecord {
-    const cf = this.getConflict(id)
-    if (!cf) throw new Error(`冲突记录不存在: ${id}`)
-    const ts = nowIso()
-    const statusMap: Record<typeof mode, ConflictStatus> = {
-      replace: 'resolved_replace',
-      coexist: 'resolved_coexist',
-      todo: 'resolved_todo'
-    }
-
     const tx = this.db.transaction(() => {
-      if (mode === 'replace') {
-        this.updateCard(cf.oldCardId, { status: 'archived', supersededBy: cf.newCardId })
-        this.updateCard(cf.newCardId, { status: 'active', versionLabel: '冲突裁决生效' })
+      const { cf, oldCard, newCard, revision } = this.getOpenConflict(id)
+      let successorId: string | undefined
+      if (mode === 'keep_old') {
+        this.updateCard(newCard.id, { status: 'rejected', versionLabel: '冲突裁决 · 保留旧版' })
+      } else if (mode === 'merge') {
+        if (!draft?.title.trim() || !draft.content.trim()) throw new Error('请先生成并核对整合稿')
+        if (draft.revision !== revision) throw new Error('原文已变化，请重新生成整合稿')
+        const merged = this.createCard({
+          tier: cf.tier,
+          projectId: cf.projectId,
+          productId: cf.productId,
+          cardType: newCard.cardType,
+          status: 'active',
+          title: draft.title.trim(),
+          content: draft.content.trim(),
+          originLabel: `AI 整合 · ${oldCard.originLabel} + ${newCard.originLabel}`,
+          versionLabel: 'AI 整合 · 已确认',
+          confidence: Math.min(oldCard.confidence, newCard.confidence)
+        })
+        successorId = merged.id
+        this.updateCard(newCard.id, {
+          status: 'archived', supersededBy: merged.id, versionLabel: '整合前候选新版'
+        })
+      } else if (mode === 'replace') {
+        successorId = newCard.id
+        this.updateCard(newCard.id, { status: 'active', versionLabel: '冲突裁决生效' })
       } else if (mode === 'coexist') {
-        this.updateCard(cf.newCardId, {
+        this.updateCard(newCard.id, {
           status: 'active',
           applicableCondition: resolutionNote || '并存保留（按适用条件区分）'
         })
       }
-      this.db
-        .prepare(
-          `UPDATE conflict_records
-           SET status = ?, resolution_note = ?, resolved_at = ?
-           WHERE id = ?`
-        )
-        .run(statusMap[mode], resolutionNote || null, ts, id)
+      if (successorId) {
+        this.updateCard(oldCard.id, { status: 'archived', supersededBy: successorId })
+        // Other candidates for this rule must be compared with the newly active version.
+        this.db.prepare(
+          `UPDATE conflict_records SET old_card_id = ?, ai_advice = ?
+           WHERE old_card_id = ? AND status = 'open' AND id <> ?`
+        ).run(successorId, '生效版本已更新，请重新对比两个版本。', oldCard.id, id)
+      }
+      this.db.prepare(
+        `UPDATE conflict_records SET status = ?, resolution_note = ?, resolved_at = ? WHERE id = ?`
+      ).run(`resolved_${mode}`, resolutionNote || null, nowIso(), id)
     })
     tx()
     return this.getConflict(id)!

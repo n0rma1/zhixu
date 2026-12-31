@@ -2,6 +2,7 @@ import fs from 'fs'
 import path from 'path'
 import Database from 'better-sqlite3'
 import { INIT_SQL } from './migrations/001_init'
+import { CONFLICT_RESOLUTIONS_SQL } from './migrations/004_conflict_resolutions'
 
 export interface ZhixuDbContext {
   db: Database.Database
@@ -110,4 +111,10 @@ export function runMigrations(db: Database.Database): void {
       new Date().toISOString()
     )
   }
+
+  db.transaction(() => {
+    if (db.prepare('SELECT 1 FROM schema_migrations WHERE version = 4').get()) return
+    db.exec(CONFLICT_RESOLUTIONS_SQL)
+    db.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (4, ?)').run(new Date().toISOString())
+  })()
 }

@@ -24,7 +24,9 @@ export type TaskRouteType = 'extract' | 'draft' | 'code' | 'qa' | 'template' | '
 export type PlanPriority = 'P0 紧急' | 'P1 高' | 'P2 中' | 'P3 低'
 export type PlanStatus = '未开始' | '进行中' | '有风险' | '已阻塞' | '已完成'
 export type TodoSourceType = 'meeting' | 'qa' | 'conflict' | 'plan' | 'manual'
-export type ConflictStatus = 'open' | 'resolved_replace' | 'resolved_coexist' | 'resolved_todo'
+export const CONFLICT_MODES = ['replace', 'keep_old', 'merge', 'coexist', 'todo'] as const
+export type ConflictMode = (typeof CONFLICT_MODES)[number]
+export type ConflictStatus = 'open' | `resolved_${ConflictMode}`
 export type PptThemeId = 'navy' | 'indigo' | 'minimal'
 export type PptSlideLayout = 'cover' | 'kpi' | 'arch' | 'timeline' | 'cards'
 export type ExportFormat = 'docx' | 'xlsx' | 'pdf' | 'md' | 'txt' | 'pptx' | 'html' | 'svg'
@@ -191,6 +193,12 @@ export interface KnowledgeCard {
   usedCount: number
   createdAt: string
   updatedAt: string
+}
+
+export interface ConflictMergeDraft {
+  title: string
+  content: string
+  revision: string
 }
 
 export interface ConflictRecord {
