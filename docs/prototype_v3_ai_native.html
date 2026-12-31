@@ -809,6 +809,9 @@
       recentActions: ['进入项目与计划工作台'],
       hintBatchIdx: 0,
       activeJob: null,
+      personalExtractionJob: null,
+      conflictMergeDrafts: {},
+      conflictHistoryOpen: false,
       sheetOpen: false,
       sheetPinned: false,
       autoHideTimer: null,
@@ -899,7 +902,13 @@
           stats: { docx: 8, xlsx: 4, pdf: 6, md: 18, txt: 3, code: 12 }
         },
         {
-          id: 'src-3', name: '个人历史项目复盘归档', rootPath: '~/Documents/personal-kb/archive',
+          id: 'src-3', name: '标准产品 V4.3 规划与规范库', rootPath: '~/Documents/products/v4.3-docs',
+          tier: 'product', projectId: null, productId: 'prod-2', recursive: true, watchMode: 'realtime',
+          excludeRules: 'node_modules/, .DS_Store',
+          stats: { docx: 5, xlsx: 2, pdf: 3, md: 14, txt: 2, code: 18 }
+        },
+        {
+          id: 'src-4', name: '个人历史项目复盘归档', rootPath: '~/Documents/personal-kb/archive',
           tier: 'personal', projectId: null, productId: null, recursive: true, watchMode: 'manual',
           excludeRules: '~$*, .DS_Store',
           stats: { docx: 15, xlsx: 7, pdf: 5, md: 22, txt: 4, code: 0 }
@@ -907,7 +916,7 @@
       ],
       keyDocs: [
         {
-          id: 'kd1', sourceId: 'src-1', projectId: 'p1', category: '蓝图方案', score: 96,
+          id: 'kd1', sourceId: 'src-1', projectId: 'p1', productId: null, category: '蓝图方案', score: 96,
           name: 'A项目_业务系统总体蓝图设计_V2.docx', relPath: '02 方案设计/A项目_业务系统总体蓝图设计_V2.docx',
           reason: '包含总体架构、多组织协同范围与分期上线规划', cardCount: 2,
           chunks: [
@@ -916,7 +925,7 @@
           ]
         },
         {
-          id: 'kd2', sourceId: 'src-1', projectId: 'p1', category: '详细设计', score: 94,
+          id: 'kd2', sourceId: 'src-1', projectId: 'p1', productId: null, category: '详细设计', score: 94,
           name: '采购审批与ERP对接详细设计说明书.docx', relPath: '03 详细设计/采购审批与ERP对接详细设计说明书.docx',
           reason: '包含数据表结构、接口字段映射与源码锚点', cardCount: 1,
           chunks: [
@@ -925,7 +934,7 @@
           ]
         },
         {
-          id: 'kd3', sourceId: 'src-1', projectId: 'p1', category: '会议纪要', score: 89,
+          id: 'kd3', sourceId: 'src-1', projectId: 'p1', productId: null, category: '会议纪要', score: 89,
           name: '客户访谈与口径评审纪要_1224.docx', relPath: '01 需求调研/客户访谈与口径评审纪要_1224.docx',
           reason: '记录关键干系人拍板结论与待澄清清单', cardCount: 1,
           chunks: [
@@ -933,11 +942,19 @@
           ]
         },
         {
-          id: 'kd4', sourceId: 'src-2', projectId: 'p2', category: '需求规格', score: 92,
+          id: 'kd4', sourceId: 'src-2', projectId: 'p2', productId: 'prod-1', category: '需求规格', score: 92,
           name: 'B项目_零售多仓补货需求规格书.docx', relPath: 'B项目资料/B项目_零售多仓补货需求规格书.docx',
           reason: '定义门店补货策略与一期/二期实施范围', cardCount: 1,
           chunks: [
             { anchor: '§4.1 范围划分', content: '一期 6 周上线门店要货预测、多级审批与 WMS 对接；BI 高管大屏分析评估后置二期实施。' }
+          ]
+        },
+        {
+          id: 'kd5', sourceId: 'src-3', projectId: null, productId: 'prod-2', category: '详细设计', score: 95,
+          name: 'V4.3_桌面端交互与暗色模式规范.md', relPath: '产品标准规范/V4.3_桌面端交互与暗色模式规范.md',
+          reason: '关联标准产品 V4.3 核心设计基线文档', cardCount: 1,
+          chunks: [
+            { anchor: '§1 视觉令牌规范', content: 'V4.3 采用冷雾蓝灰轻玻璃态与深色模式双主题令牌，顶部四域胶囊导航释放全宽工作画布。' }
           ]
         }
       ],
@@ -946,7 +963,9 @@
         { id: 'c2', tier: 'product', projectId: null, productId: 'prod-1', cardType: '功能能力', title: 'V4.2 多级流程配置引擎', content: '支持按金额、组织和单据类型灵活配置多级审批流，无需二次开发。', originLabel: '产品标准库/workflow_v4.2.md §2', versionLabel: 'AI 自动归纳', usedCount: 6 },
         { id: 'c3', tier: 'personal', projectId: null, productId: null, cardType: '案例经验', title: '跨系统双向接口 15% 联调缓冲经验', content: '异构系统主数据映射与期初核对存在隐性差异，估算建议预留 15% 缓冲并设计幂等重试。', originLabel: '个人复盘库/ERP集成复盘.md §4', versionLabel: 'AI 自动归纳', usedCount: 9 },
         { id: 'c4', tier: 'project', projectId: 'p1', productId: null, cardType: '接口与数据', title: 'OrderApprovalService 阈值常量位置', content: '核心阈值定义在 OrderApprovalService.java 第 142 行，可改造为动态参数表读取。', originLabel: 'src/order/OrderApprovalService.java:L142', versionLabel: 'AI 自动归纳', usedCount: 2 },
-        { id: 'c5', tier: 'project', projectId: 'p2', productId: null, cardType: '关键决策', title: 'B 项目 BI 大屏评估后置二期', content: '客户关注首期 6 周上线主流程，BI 定制分析看板建议作为二期扩展。', originLabel: 'B项目目录/调研纪要_1226.docx §4.1', versionLabel: '冲突裁决生效', usedCount: 4 }
+        { id: 'c5', tier: 'project', projectId: 'p2', productId: null, cardType: '关键决策', title: 'B 项目 BI 大屏评估后置二期', content: '客户关注首期 6 周上线主流程，BI 定制分析看板建议作为二期扩展。', originLabel: 'B项目目录/调研纪要_1226.docx §4.1', versionLabel: '冲突裁决生效', usedCount: 4 },
+        { id: 'c6', tier: 'product', projectId: null, productId: 'prod-2', cardType: '功能能力', title: 'V4.3 桌面端双主题与四域导航基线', content: '标准产品 V4.3 统一采用冷雾蓝灰玻璃态与浅/暗双主题持久化，底部命令栏支持多会话与动态画布。', originLabel: '产品标准规范/V4.3_桌面端交互与暗色模式规范.md §1', versionLabel: 'AI 自动归纳', usedCount: 3 },
+        { id: 'c7', tier: 'project', projectId: 'p3', productId: null, cardType: '关键决策', title: 'V4.3 本期规划：个人知识分批脱敏抽取', content: '支持按项目与产品分批脱敏抽取可复用经验，并允许收起至右下角任务队列随时恢复草稿。', originLabel: 'V4.3规划评审纪要.docx §2', versionLabel: 'AI 自动归纳', usedCount: 1 }
       ],
       queue: [],
       conflicts: [
@@ -954,7 +973,18 @@
           id: 'cf1', projectId: 'p1', businessObject: '采购单据审批金额阈值',
           oldCard: { title: '采购审批阈值（旧版 · 需求 V2）', content: '单笔金额 ≤ 50,000 元走部门审批；超过 50,000 元需复核。', originLabel: '访谈纪要_1224.docx §3.2' },
           newCard: { title: '采购审批阈值（新版 · 源码 L142）', content: '代码中 LIMIT_AMOUNT 常量已更新为 20,000 元。', originLabel: 'src/order/OrderApprovalService.java:L142' },
-          aiAdvice: '新版来自昨晚本地源码最新提交；建议核实后以新版替代旧版并同步更新《交付需求规格书》第 2 节，或转待办找开发确认。'
+          aiAdvice: '同一规则的数值可能有变。旧版写的是「单笔金额 ≤ 50,000 元走部门审批；超过 50,000 元需复核」，候选新版写的是「代码中 LIMIT_AMOUNT 常量已更新为 20,000 元」。请核对生效时间和适用范围。'
+        }
+      ],
+      resolvedConflicts: [
+        {
+          id: 'cf-hist-1', status: 'resolved_merge', businessObject: 'ERP 外部接口失败重试策略',
+          resolvedAt: '2026-12-30 18:20',
+          oldCard: { title: '旧版 · 固定重试 2 次', content: '外部 ERP 接口超时 10 秒后重试 2 次，失败则人工补推。', originLabel: '需求调研纪要_1218.docx' },
+          newCard: { title: '候选新版 · 指数退避 3 次', content: 'ERP 同步超时 5 秒后按指数退避重试 3 次，写入幂等补偿队列。', originLabel: '详细设计说明书.docx §1' },
+          mergedCard: { title: 'ERP 外部接口超时与幂等重试规范（整合生效）', content: '常规同步超时阈值 5 秒，触发 3 次指数退避自动重试并记录幂等补偿队列；超过 3 次仍失败时通知运维人工补推。' },
+          aiAdvice: '同一规则的数值可能有变。旧版写的是「超时 10 秒后重试 2 次」，候选新版写的是「超时 5 秒后按指数退避重试 3 次」。请核对生效时间和适用范围。',
+          resolutionNote: '经 AI 整合核对数值与人工兜底策略后生效'
         }
       ],
       habits: [
@@ -1313,46 +1343,70 @@
       const wrap = $('#jobWidgetWrap')
       if (!wrap) return
       const job = STATE.activeJob
-      if (!job) { wrap.innerHTML = ''; return }
-      const pct = Math.min(100, Math.round((job.current / Math.max(1, job.total)) * 100))
-      const isDone = job.status === 'done'
-      wrap.innerHTML = `
-        ${job.panelOpen ? `
-          <section class="job-panel">
-            <div class="modal-head" style="padding:10px 14px;">
-              <div class="col">
-                <strong style="font-size:13px;">${job.label} · ${job.sourceName}</strong>
-                <span class="ct-sub">${isDone ? `已完成全部 ${job.total} 份处理` : `后台运行中 · 进度 ${pct}%`}</span>
+      const pJob = STATE.personalExtractionJob
+      const parts = []
+
+      if (job) {
+        const pct = Math.min(100, Math.round((job.current / Math.max(1, job.total)) * 100))
+        const isDone = job.status === 'done'
+        parts.push(`
+          ${job.panelOpen ? `
+            <section class="job-panel">
+              <div class="modal-head" style="padding:10px 14px;">
+                <div class="col">
+                  <strong style="font-size:13px;">${job.label} · ${job.sourceName}</strong>
+                  <span class="ct-sub">${isDone ? `已完成全部 ${job.total} 份处理` : `后台运行中 · 进度 ${pct}%`}</span>
+                </div>
+                <div class="row" style="gap:4px;">
+                  <button class="btn-ghost btn-xs" id="btnMinJob">收起 ▾</button>
+                  ${isDone ? `<button class="btn-ghost btn-xs" id="btnDismissJob">✕</button>` : ''}
+                </div>
               </div>
-              <div class="row" style="gap:4px;">
-                <button class="btn-ghost btn-xs" id="btnMinJob">收起 ▾</button>
-                ${isDone ? `<button class="btn-ghost btn-xs" id="btnDismissJob">✕</button>` : ''}
+              <div style="padding:12px 14px;" class="stack">
+                <div class="between" style="font-size:12px;"><span>进度：<b>${job.current}/${job.total}</b></span><b class="mono" style="color:var(--brand-text);">${pct}%</b></div>
+                <div class="mini-bar" style="height:6px;"><i style="width:${pct}%;background:${isDone ? 'var(--good)' : 'var(--brand)'};"></i></div>
+                <div class="sub-panel" style="max-height:140px;overflow-y:auto;gap:4px;">
+                  <span class="ct-sub">实时处理日志（最近 ${job.logs.length} 条）：</span>
+                  ${[...job.logs].reverse().map(l => `<div class="mono ct-sub">${l}</div>`).join('')}
+                </div>
+                <div class="row" style="justify-content:flex-end;">
+                  <button class="btn-ghost btn-xs" id="btnJobGoCards">查看已归纳知识</button>
+                  <button class="btn-primary btn-xs" id="btnJobGoConflicts">知识冲突裁决 (${STATE.conflicts.length})</button>
+                </div>
               </div>
-            </div>
-            <div style="padding:12px 14px;" class="stack">
-              <div class="between" style="font-size:12px;"><span>进度：<b>${job.current}/${job.total}</b></span><b class="mono" style="color:var(--brand-text);">${pct}%</b></div>
-              <div class="mini-bar" style="height:6px;"><i style="width:${pct}%;background:${isDone ? 'var(--good)' : 'var(--brand)'};"></i></div>
-              <div class="sub-panel" style="max-height:140px;overflow-y:auto;gap:4px;">
-                <span class="ct-sub">实时处理日志（最近 ${job.logs.length} 条）：</span>
-                ${[...job.logs].reverse().map(l => `<div class="mono ct-sub">${l}</div>`).join('')}
-              </div>
-              <div class="row" style="justify-content:flex-end;">
-                <button class="btn-ghost btn-xs" id="btnJobGoCards">查看已归纳知识</button>
-                <button class="btn-primary btn-xs" id="btnJobGoConflicts">知识冲突裁决 (${STATE.conflicts.length})</button>
-              </div>
-            </div>
-          </section>
-        ` : ''}
-        <button type="button" class="job-pill ${isDone ? 'done' : ''}" id="btnToggleJob">
-          <span>${isDone ? '✓' : '✦'} ${job.label} ${job.current}/${job.total} (${pct}%)</span>
-          <span>${job.panelOpen ? '▾' : '▴'}</span>
-        </button>
-      `
+            </section>
+          ` : ''}
+          <button type="button" class="job-pill ${isDone ? 'done' : ''}" id="btnToggleJob">
+            <span>${isDone ? '✓' : '✦'} ${job.label} ${job.current}/${job.total} (${pct}%)</span>
+            <span>${job.panelOpen ? '▾' : '▴'}</span>
+          </button>
+        `)
+      }
+
+      if (pJob && pJob.minimized) {
+        const pDone = pJob.status === 'done'
+        const pLabel = pJob.status === 'running'
+          ? `第 ${Math.min(pJob.completed + 1, pJob.batches)}/${pJob.batches} 批`
+          : pJob.status === 'paused'
+            ? `已暂停 · ${pJob.completed}/${pJob.batches} 批`
+            : pDone
+              ? `${pJob.items.length} 条待确认`
+              : '待开始'
+        parts.push(`
+          <button type="button" class="job-pill ${pDone ? 'done' : ''}" id="btnResumePersonalJob" title="点击展开恢复个人知识抽取任务与草稿">
+            <span>${pDone ? '✓' : '✦'} AI 抽取个人知识 · ${pLabel}</span>
+            <span>▴</span>
+          </button>
+        `)
+      }
+
+      wrap.innerHTML = parts.join('')
       $('#btnToggleJob')?.addEventListener('click', () => { job.panelOpen = !job.panelOpen; renderJobWidget(); })
       $('#btnMinJob')?.addEventListener('click', () => { job.panelOpen = false; renderJobWidget(); })
       $('#btnDismissJob')?.addEventListener('click', () => { STATE.activeJob = null; renderJobWidget(); })
       $('#btnJobGoCards')?.addEventListener('click', () => { job.panelOpen = false; STATE.view = 'knowledge'; STATE.kbSubTab = 'cards'; render(); })
       $('#btnJobGoConflicts')?.addEventListener('click', () => { job.panelOpen = false; STATE.view = 'knowledge'; STATE.kbSubTab = 'review'; render(); })
+      $('#btnResumePersonalJob')?.addEventListener('click', () => { pJob.minimized = false; renderJobWidget(); openPersonalExtractionModal(); })
     }
 
     function renderDynamicHints() {
@@ -1730,8 +1784,14 @@
       if (!p) { STATE.activeProjectId = null; return renderProjectsModule(); }
       const pb = PLAYBOOKS[p.line] || PLAYBOOKS['交付实施'];
       const docs = STATE.deliverables.filter(d => d.projectId === p.id);
-      const srcs = STATE.sources.filter(s => s.projectId === p.id || (s.tier === 'product' && s.productId === p.productId));
-      const pCards = STATE.cards.filter(c => c.projectId === p.id);
+      const srcs = STATE.sources.filter(s => (s.tier === 'project' && s.projectId === p.id) || (s.tier === 'product' && p.productId && s.productId === p.productId));
+      const isProductSpace = p.line === '产品' && !!p.productId;
+      const pCards = STATE.cards.filter(c =>
+        (c.tier === 'project' && c.projectId === p.id) ||
+        (isProductSpace && c.tier === 'product' && c.productId === p.productId)
+      );
+      const productCardCnt = pCards.filter(c => c.tier === 'product').length;
+      const projCardCnt = pCards.length - productCardCnt;
 
       return `
         <div class="ct-header">
@@ -1805,25 +1865,40 @@
           </div>
         </div>
 
-        ${renderKeyDocsBox(p.id)}
+        ${renderKeyDocsBox(p.id, isProductSpace ? '产品空间关键文档' : '本项目已定位关键文档（蓝图 / 需求 / 设计 / 计划）', isProductSpace ? p.productId : null)}
 
         <div class="card">
           <div class="card-hd">
-            <h2>本项目专属知识卡片（${pCards.length} 张 · 默认仅本项目可见）</h2>
-            <button class="btn-ghost btn-sm" id="btnGoFullKb">进入三层知识库 →</button>
+            <div class="row wrap" style="gap:8px;">
+              ${isProductSpace ? `
+                <h2>产品空间知识卡片（${pCards.length} 张）</h2>
+                <span class="badge info">产品标准层 ${productCardCnt}</span>
+                <span class="badge brand">项目专属 ${projCardCnt}</span>
+              ` : `
+                <h2>本项目专属知识卡片（${pCards.length} 张 · 默认强隔离仅本项目可见）</h2>
+              `}
+            </div>
+            <div class="row wrap" style="gap:6px;">
+              ${pCards.length > 0 ? `<button class="btn-primary btn-xs" id="btnProjExtractPersonal">✦ ${STATE.personalExtractionJob ? '查看个人知识抽取任务' : `AI 抽取个人知识（${pCards.length}）`}</button>` : ''}
+              <button class="btn-ghost btn-sm" id="btnGoFullKb">进入三层知识库 →</button>
+            </div>
           </div>
           <div class="stack">
             ${pCards.map(c => `
               <div class="sub-panel" style="flex-direction:row;align-items:center;justify-content:space-between;gap:12px;">
                 <div style="min-width:0;">
-                  <div class="row wrap"><span class="badge good">${c.cardType}</span><b>${c.title}</b></div>
+                  <div class="row wrap">
+                    ${isProductSpace ? `<span class="badge ${TIER_CLS[c.tier]}">${c.tier === 'product' ? '产品标准层' : '项目专属'}</span>` : ''}
+                    <span class="badge good">${c.cardType}</span>
+                    <b>${c.title}</b>
+                  </div>
                   <div style="font-size:12.5px;color:var(--ink-2);margin-top:3px;">${c.content}</div>
                   <div class="mono ct-sub">出处：${c.originLabel} · ${c.versionLabel}</div>
                 </div>
                 <button class="btn-ghost btn-sm" data-prom-card="${c.id}">脱敏沉淀至个人层</button>
               </div>
             `).join('')}
-            ${pCards.length === 0 ? '<div class="ct-sub">当前项目暂无卡片，挂载目录后自动提炼。</div>' : ''}
+            ${pCards.length === 0 ? '<div class="ct-sub">当前空间暂无卡片，挂载目录后自动提炼。</div>' : ''}
           </div>
         </div>
       `;
@@ -1857,6 +1932,11 @@
       }));
       $$('[data-sync-src]').forEach(b => b.addEventListener('click', () => showToast('编目同步完成：未修改文件已按 SHA-256 跳过')));
       $$('[data-prom-card]').forEach(b => b.addEventListener('click', () => openPromoteModal(b.dataset.promCard)));
+      $('#btnProjExtractPersonal')?.addEventListener('click', () => {
+        const isProd = p.line === '产品' && !!p.productId;
+        const pool = STATE.cards.filter(c => (c.tier === 'project' && c.projectId === p.id) || (isProd && c.tier === 'product' && c.productId === p.productId));
+        openPersonalExtractionModal(pool);
+      });
       $('#btnGoFullKb')?.addEventListener('click', () => { STATE.view = 'knowledge'; STATE.kbSubTab = 'cards'; render(); });
       bindKeyDocsEvents();
     }
@@ -2404,15 +2484,21 @@
       }));
     }
 
-    function renderKeyDocsBox(projectId) {
-      const list = STATE.keyDocs.filter(d => (!projectId || d.projectId === projectId) && (STATE.keyDocCatFilter === '全部' || d.category === STATE.keyDocCatFilter))
-      const cats = ['全部', ...Array.from(new Set(STATE.keyDocs.filter(d => !projectId || d.projectId === projectId).map(d => d.category)))]
+    function renderKeyDocsBox(projectId, customTitle, productId) {
+      const scoped = STATE.keyDocs.filter(d => {
+        if (!projectId) return true
+        if (d.projectId === projectId) return true
+        if (productId && d.productId === productId) return true
+        return false
+      })
+      const list = scoped.filter(d => STATE.keyDocCatFilter === '全部' || d.category === STATE.keyDocCatFilter)
+      const cats = ['全部', ...Array.from(new Set(scoped.map(d => d.category)))]
       return `
         <div class="card">
           <div class="card-hd">
             <div>
-              <h2>已定位关键项目文档（${list.length} 份 · 蓝图 / 需求 / 设计 / 纪要）</h2>
-              <div class="sub">不止知识卡片——核心文档自动定位归类，支持工具内查看原文、单文档聚焦提问或一键提取为六要素模板</div>
+              <h2>${customTitle || '已定位关键项目文档'}（${list.length} 份）</h2>
+              <div class="sub">不止知识卡片——核心文档自动定位归类，支持开源引擎原文预览、单文档聚焦提问或一键提取为六要素模板</div>
             </div>
             <div class="row wrap" style="gap:5px;">
               ${cats.map(c => `<button class="rtag ${STATE.keyDocCatFilter === c ? 'active' : ''}" data-kdcat="${c}">${c}</button>`).join('')}
@@ -2422,11 +2508,15 @@
             ${list.map(kd => `
               <div class="sub-panel" style="flex-direction:row;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
                 <div style="min-width:220px;flex:1;">
-                  <div class="row wrap"><span class="badge brand">${kd.category}</span><b>${kd.name}</b><span class="ct-sub">价值分 ${kd.score}</span><span class="badge good">已归纳 ${kd.cardCount} 卡</span></div>
+                  <div class="row wrap">
+                    <span class="badge brand">${kd.category}</span>
+                    ${productId ? `<span class="badge ${kd.projectId ? 'good' : 'info'}">${kd.projectId ? '项目专属' : '产品标准层'}</span>` : ''}
+                    <b>${kd.name}</b><span class="ct-sub">价值分 ${kd.score}</span><span class="badge good">已归纳 ${kd.cardCount} 卡</span>
+                  </div>
                   <div class="mono ct-sub">${kd.relPath} · ${kd.reason}</div>
                 </div>
                 <div class="row wrap" style="gap:5px;">
-                  <button class="btn-ghost btn-xs" data-kd-view="${kd.id}">📖 查看全文</button>
+                  <button class="btn-ghost btn-xs" data-kd-view="${kd.id}">📖 查看原文</button>
                   <button class="btn-ghost btn-xs" data-kd-ask="${kd.id}">✦ AI 提问</button>
                   <button class="btn-primary btn-xs" data-kd-tpl="${kd.id}">🧩 提取为模板</button>
                 </div>
@@ -2594,6 +2684,7 @@
         return true;
       });
       const selCnt = STATE.selectedCardIds.length
+      const extractPool = list.filter(c => c.tier !== 'personal' && c.cardType !== '待确认项' && (!selCnt || STATE.selectedCardIds.includes(c.id)))
       return `
         <div class="row wrap" style="gap:10px;">
           <div class="seg">
@@ -2617,6 +2708,7 @@
               <span class="ct-sub">已选 <b>${selCnt}</b> 张卡片</span>
             </div>
             <div class="row wrap" style="gap:6px;">
+              ${list.some(c => c.tier !== 'personal') ? `<button class="btn-primary btn-xs" id="btnExtractPersonalKb" ${!STATE.personalExtractionJob && extractPool.length === 0 ? 'disabled' : ''}>✦ ${STATE.personalExtractionJob ? '查看个人知识抽取任务' : `AI 抽取个人知识（${extractPool.length}）`}</button>` : ''}
               <button class="btn-primary btn-xs" id="btnBatchConfirmCards" ${selCnt === 0 ? 'disabled' : ''}>✓ 批量确认结论 (${selCnt})</button>
               <button class="btn-ghost btn-xs" id="btnBatchTodoCards" ${selCnt === 0 ? 'disabled' : ''}>☑ 批量转待办 (${selCnt})</button>
               <button class="btn-danger btn-xs" id="btnBatchArchiveCards" ${selCnt === 0 ? 'disabled' : ''}>🗄 批量归档 (${selCnt})</button>
@@ -2641,7 +2733,7 @@
                   <div class="row wrap ct-sub mono"><span>出处：${c.originLabel}</span><span>· 版本：${c.versionLabel}</span><span>· 引用 ${c.usedCount} 次</span></div>
                 </div>
                 <div class="row wrap" style="gap:5px;">
-                  ${c.tier === 'project' ? `<button class="btn-ghost btn-xs" data-prom-card="${c.id}">脱敏沉淀至个人层</button>` : ''}
+                  ${c.tier !== 'personal' ? `<button class="btn-ghost btn-xs" data-prom-card="${c.id}">脱敏沉淀至个人层</button>` : ''}
                   <button class="btn-ghost btn-xs" data-arch-card="${c.id}">归档</button>
                 </div>
               </div>
@@ -2653,32 +2745,86 @@
     }
 
     function renderKbReviewAndConflicts() {
+      const HIST_LABELS = {
+        resolved_replace: '新版替代',
+        resolved_keep_old: '保留旧版',
+        resolved_merge: 'AI 整合',
+        resolved_coexist: '并存',
+        resolved_todo: '转为待办'
+      };
       return `
         <div class="notice brand">
-          <strong>治理原则（零碎片逐条确认）：</strong>碎片化知识与常规摘要已由模型工作流<strong>自动归纳直接入库</strong>，无需人工逐条复核；仅在发现新旧规则/口径冲突时在此拦截等待人工拍板。
+          <strong>治理原则（零碎片逐条确认）：</strong>碎片化知识与常规摘要已由模型工作流<strong>自动归纳直接入库</strong>，无需人工逐条复核；仅在逐句比对发现同一操作要求相反或数值/阈值变化时在此拦截，支持 5 种裁决动作与裁决历史回溯。
         </div>
         <div class="card">
           <div class="card-hd">
-            <div><h2>待人工裁决的知识口径冲突（${STATE.conflicts.length}）</h2><div class="sub">严禁默默覆盖旧结论，提供三模式人工决策</div></div>
+            <div><h2>待人工裁决的知识口径冲突（${STATE.conflicts.length}）</h2><div class="sub">严禁默默覆盖旧结论：支持新版替代、保留旧版、AI 整合预览确认、并存或转待办</div></div>
           </div>
           <div class="stack">
-            ${STATE.conflicts.map(cf => `
-              <div class="sub-panel">
-                <div class="row wrap"><span class="badge danger">口径冲突 · 需决策</span><b>${cf.businessObject}</b></div>
-                <div class="grid-2">
-                  <div class="notice"><strong>已有旧版（当前生效）</strong><div style="margin-top:3px;">${cf.oldCard.content}</div><div class="mono ct-sub" style="margin-top:3px;">${cf.oldCard.originLabel}</div></div>
-                  <div class="notice brand"><strong>最新归纳发现（候选新版）</strong><div style="margin-top:3px;">${cf.newCard.content}</div><div class="mono ct-sub" style="margin-top:3px;">${cf.newCard.originLabel}</div></div>
+            ${STATE.conflicts.map(cf => {
+              const draft = STATE.conflictMergeDrafts[cf.id];
+              return `
+                <div class="sub-panel">
+                  <div class="row wrap"><span class="badge danger">口径冲突 · 需决策</span><b>${cf.businessObject}</b></div>
+                  <div class="grid-2">
+                    <div class="notice"><strong>已有旧版（当前生效）</strong><div style="margin-top:3px;">${cf.oldCard.content}</div><div class="mono ct-sub" style="margin-top:3px;">${cf.oldCard.originLabel}</div></div>
+                    <div class="notice brand"><strong>最新归纳发现（候选新版）</strong><div style="margin-top:3px;">${cf.newCard.content}</div><div class="mono ct-sub" style="margin-top:3px;">${cf.newCard.originLabel}</div></div>
+                  </div>
+                  <div class="notice amber"><strong>具体规则差异提示：</strong>${cf.aiAdvice}</div>
+                  ${draft ? `
+                    <div class="notice brand stack" style="gap:8px;">
+                      <strong>✦ AI 整合稿（确认后整合版将生效，新旧两份原文同时归档）</strong>
+                      <label class="field"><span>标题</span><input class="inp sm" data-cfm-title="${cf.id}" value="${draft.title}" /></label>
+                      <label class="field"><span>正文（请核对数值、适用条件与待确认内容）</span><textarea class="ta" rows="4" data-cfm-body="${cf.id}">${draft.content}</textarea></label>
+                      <div class="row wrap" style="gap:6px;">
+                        <button class="btn-primary btn-xs" data-cf-res="${cf.id}:merge">✓ 确认整合并生效</button>
+                        <button class="btn-ghost btn-xs" data-cfm-cancel="${cf.id}">取消</button>
+                      </div>
+                    </div>
+                  ` : `
+                    <div class="row wrap" style="gap:6px;">
+                      <button class="btn-primary btn-xs" data-cf-res="${cf.id}:replace">以新版替代并归档旧版</button>
+                      <button class="btn-ghost btn-xs" data-cf-res="${cf.id}:keep_old">保留旧版，驳回新版</button>
+                      <button class="btn-primary btn-xs" style="background:linear-gradient(135deg,#6c5ce7,#8b5cf6);" data-cfm-preview="${cf.id}">✦ AI 整合</button>
+                      <button class="btn-ghost btn-xs" data-cf-res="${cf.id}:coexist">并存并备注适用条件</button>
+                      <button class="btn-ghost btn-xs" data-cf-res="${cf.id}:todo">暂不裁决，转为项目待办</button>
+                    </div>
+                  `}
                 </div>
-                <div class="notice amber"><strong>AI 建议：</strong>${cf.aiAdvice}</div>
-                <div class="row wrap" style="gap:6px;">
-                  <button class="btn-primary btn-xs" data-cf-res="${cf.id}:replace">以新版替代并归档旧版</button>
-                  <button class="btn-ghost btn-xs" data-cf-res="${cf.id}:coexist">并存并备注适用条件</button>
-                  <button class="btn-ghost btn-xs" data-cf-res="${cf.id}:todo">暂不裁决并转为待办</button>
-                </div>
-              </div>
-            `).join('')}
+              `;
+            }).join('')}
             ${STATE.conflicts.length === 0 ? '<div class="notice good">当前没有待裁决的知识口径冲突！所有无冲突知识已自动归纳入「三层知识卡片」。</div>' : ''}
           </div>
+        </div>
+
+        <div class="card">
+          <div class="card-hd">
+            <h2>🕒 裁决记录（${STATE.resolvedConflicts.length}）</h2>
+            <button class="btn-ghost btn-xs" id="btnToggleConflictHistory">${STATE.conflictHistoryOpen ? '收起记录' : '查看裁决记录'}</button>
+          </div>
+          ${STATE.conflictHistoryOpen ? `
+            <div class="stack" style="gap:8px;">
+              ${STATE.resolvedConflicts.map(rec => `
+                <details class="sub-panel">
+                  <summary style="cursor:pointer;">
+                    <span class="badge brand">${HIST_LABELS[rec.status] || rec.status}</span>
+                    <b>${rec.businessObject}</b>
+                    <span class="ct-sub">${rec.resolvedAt}</span>
+                  </summary>
+                  <div class="stack" style="margin-top:8px;gap:6px;">
+                    <div class="grid-2">
+                      <div class="notice"><strong>旧版 · ${rec.oldCard.title}</strong><div>${rec.oldCard.content}</div><div class="mono ct-sub">${rec.oldCard.originLabel}</div></div>
+                      <div class="notice"><strong>候选新版 · ${rec.newCard.title}</strong><div>${rec.newCard.content}</div><div class="mono ct-sub">${rec.newCard.originLabel}</div></div>
+                    </div>
+                    ${rec.mergedCard ? `<div class="notice brand"><strong>生效整合稿 · ${rec.mergedCard.title}</strong><div>${rec.mergedCard.content}</div></div>` : ''}
+                    <div class="ct-sub">${rec.aiAdvice}</div>
+                    ${rec.resolutionNote ? `<div style="font-size:12px;">裁决备注：${rec.resolutionNote}</div>` : ''}
+                  </div>
+                </details>
+              `).join('')}
+              ${STATE.resolvedConflicts.length === 0 ? '<div class="ct-sub">暂无裁决记录</div>' : ''}
+            </div>
+          ` : ''}
         </div>
       `;
     }
@@ -2856,6 +3002,11 @@
         render();
       });
       $('#btnClrSelCards')?.addEventListener('click', () => { STATE.selectedCardIds = []; render(); });
+      $('#btnExtractPersonalKb')?.addEventListener('click', () => {
+        const visibleIds = new Set($$('[data-chk-card]').map(el => el.dataset.chkCard));
+        const pool = STATE.cards.filter(c => visibleIds.has(c.id) && c.tier !== 'personal' && c.cardType !== '待确认项' && (!STATE.selectedCardIds.length || STATE.selectedCardIds.includes(c.id)));
+        openPersonalExtractionModal(pool);
+      });
       $('#btnBatchConfirmCards')?.addEventListener('click', () => openBatchConfirmModal(STATE.selectedCardIds));
       $('#btnBatchTodoCards')?.addEventListener('click', () => {
         const targets = STATE.cards.filter(c => STATE.selectedCardIds.includes(c.id));
@@ -2895,16 +3046,64 @@
         STATE.queue = STATE.queue.filter(x => x.id !== b.dataset.qRej);
         render(); showToast('已驳回该候选卡片');
       }));
+      $('#btnToggleConflictHistory')?.addEventListener('click', () => { STATE.conflictHistoryOpen = !STATE.conflictHistoryOpen; render(); });
+      $$('[data-cfm-preview]').forEach(b => b.addEventListener('click', () => {
+        const cf = STATE.conflicts.find(x => x.id === b.dataset.cfmPreview);
+        if (!cf) return;
+        STATE.conflictMergeDrafts[cf.id] = {
+          title: `${cf.businessObject}（整合口径）`,
+          content: `综合旧版与候选新版口径：\n1. 原需求基线：${cf.oldCard.content}\n2. 最新变更线索：${cf.newCard.content}\n【待确认：请核对最终生效时间与适用范围】`
+        };
+        render();
+      }));
+      $$('[data-cfm-title]').forEach(el => el.addEventListener('input', () => {
+        if (STATE.conflictMergeDrafts[el.dataset.cfmTitle]) STATE.conflictMergeDrafts[el.dataset.cfmTitle].title = el.value;
+      }));
+      $$('[data-cfm-body]').forEach(el => el.addEventListener('input', () => {
+        if (STATE.conflictMergeDrafts[el.dataset.cfmBody]) STATE.conflictMergeDrafts[el.dataset.cfmBody].content = el.value;
+      }));
+      $$('[data-cfm-cancel]').forEach(b => b.addEventListener('click', () => {
+        delete STATE.conflictMergeDrafts[b.dataset.cfmCancel];
+        render();
+      }));
       $$('[data-cf-res]').forEach(b => b.addEventListener('click', () => {
         const [id, mode] = b.dataset.cfRes.split(':');
         const cf = STATE.conflicts.find(x => x.id === id);
         if (!cf) return;
+        const draft = STATE.conflictMergeDrafts[id];
+        delete STATE.conflictMergeDrafts[id];
         STATE.conflicts = STATE.conflicts.filter(x => x.id !== id);
+        const statusMap = { replace: 'resolved_replace', keep_old: 'resolved_keep_old', merge: 'resolved_merge', coexist: 'resolved_coexist', todo: 'resolved_todo' };
+        const toastMap = {
+          replace: '已用新版替代并归档旧版',
+          keep_old: '已保留旧版，候选新版已驳回',
+          merge: '整合版已生效，新旧两版已归档',
+          coexist: '已并存保留并记录适用条件',
+          todo: '已保留冲突并自动生成项目待办'
+        };
+        if (mode === 'merge' && draft) {
+          STATE.cards.unshift({
+            id: 'c-' + Date.now(), tier: 'project', projectId: cf.projectId, productId: null,
+            cardType: '业务规则', title: draft.title.trim(), content: draft.content.trim(),
+            originLabel: `${cf.oldCard.originLabel} + ${cf.newCard.originLabel}`, versionLabel: '冲突裁决生效', usedCount: 0
+          });
+        }
         if (mode === 'todo') {
           STATE.todos.unshift({ id: 'td-' + Date.now(), projectId: cf.projectId, title: `核实知识冲突：${cf.businessObject}`, sourceType: 'conflict', dueDate: '2027-01-02', done: false, refType: 'conflict', refId: id });
         }
+        STATE.resolvedConflicts.unshift({
+          id: 'hist-' + Date.now(),
+          status: statusMap[mode] || 'resolved_replace',
+          businessObject: cf.businessObject,
+          resolvedAt: new Date().toLocaleString('zh-CN', { hour12: false }),
+          oldCard: cf.oldCard,
+          newCard: cf.newCard,
+          mergedCard: mode === 'merge' ? draft : null,
+          aiAdvice: cf.aiAdvice,
+          resolutionNote: toastMap[mode] || ''
+        });
         render();
-        showToast(mode === 'replace' ? '已以新版替代并归档旧版' : mode === 'coexist' ? '已并存保留并记录适用条件' : '已保留冲突并生成溯源待办');
+        showToast(toastMap[mode] || '已完成裁决');
       }));
       // Profile & Habits
       $('#btnAddHabit')?.addEventListener('click', () => {
@@ -3741,6 +3940,137 @@
             sections: kd.chunks.map(ch => ({ title: ch.anchor, guide: ch.content.slice(0, 36), req: true })),
             formatConfig: { formats: ['docx', 'pdf', 'md'], docxMaster: kd.name, watermark: '', pdfOrient: 'portrait', toc: true }
           });
+        });
+      };
+      draw();
+    }
+
+    // 18. 按项目与产品分批 AI 抽取个人知识弹窗（支持收起至右下角任务队列并恢复草稿）
+    function openPersonalExtractionModal(sourcesInput) {
+      if (!STATE.personalExtractionJob) {
+        const srcs = (sourcesInput || []).filter(c => c.tier !== 'personal' && c.cardType !== '待确认项');
+        if (!srcs.length) return showToast('当前列表没有可抽取的项目层或产品层卡片');
+        STATE.personalExtractionJob = {
+          sources: srcs,
+          batches: Math.max(1, Math.ceil(srcs.length / 2)),
+          completed: 0,
+          status: 'ready',
+          minimized: false,
+          items: []
+        };
+      } else {
+        STATE.personalExtractionJob.minimized = false;
+        renderJobWidget();
+      }
+
+      const draw = () => {
+        const job = STATE.personalExtractionJob;
+        if (!job) return;
+        const prodCnt = job.sources.filter(c => c.tier === 'product').length;
+        const projCnt = job.sources.length - prodCnt;
+        const selItems = job.items.filter(it => it.checked);
+        const running = job.status === 'running';
+        const done = job.status === 'done';
+
+        openModal('个人知识沉淀', 'AI 抽取个人知识', `
+          <div class="notice brand stack" style="gap:4px;">
+            <strong>产品标准层 ${prodCnt} 张 · 项目客户层 ${projCnt} 张</strong>
+            <span>按产品和项目分别脱敏，交给知识提炼模型筛选可复用的方法、步骤和经验，原卡片保持不变。</span>
+            <span>请检查标题与正文，去除客户信息及专属约定后确认入库。</span>
+          </div>
+          <div class="between wrap">
+            <strong>已处理 ${job.completed} / ${job.batches} 批 · 提炼 ${job.items.length} 条</strong>
+            ${job.items.length > 0 ? `<button class="btn-ghost btn-xs" id="peToggleAll">${selItems.length === job.items.length ? '取消全选' : '全选'}</button>` : ''}
+          </div>
+          <div class="stack" style="gap:8px;max-height:42vh;overflow-y:auto;">
+            ${job.items.map(it => {
+              const src = job.sources.find(c => c.id === it.sourceCardId);
+              return `
+                <div class="sub-panel">
+                  <label class="row" style="gap:6px;cursor:pointer;">
+                    <input type="checkbox" data-pe-chk="${it.sourceCardId}" ${it.checked ? 'checked' : ''} style="accent-color:var(--brand);" />
+                    <b>纳入个人层</b>
+                    <span class="badge ${TIER_CLS[src?.tier || 'project']}">${TIER_LABEL[src?.tier || 'project']}</span>
+                  </label>
+                  <details><summary class="ct-sub" style="cursor:pointer;">查看来源 · ${src?.title || ''}</summary><div class="ct-sub" style="margin-top:4px;">${src?.content || ''}</div></details>
+                  <input class="inp sm" data-pe-title="${it.sourceCardId}" value="${it.title}" />
+                  <textarea class="ta" rows="3" data-pe-body="${it.sourceCardId}">${it.content}</textarea>
+                </div>
+              `;
+            }).join('')}
+            ${job.items.length === 0 ? '<div class="ct-sub">点击下方「开始抽取」启动分批脱敏提炼，进行中可随时「收起」挂到右下角任务队列。</div>' : ''}
+          </div>
+        `, `
+          <div class="row wrap" style="gap:6px;">
+            <button class="btn-ghost btn-sm" id="peCancel">${running ? '取消抽取' : job.items.length ? '放弃结果' : '关闭'}</button>
+            ${job.status !== 'ready' ? '<button class="btn-ghost btn-sm" id="peMin">▾ 收起到右下角任务队列</button>' : ''}
+          </div>
+          <div class="row wrap" style="gap:6px;">
+            ${running ? '<button class="btn-ghost btn-sm" id="pePause">⏸ 暂停</button>' : !done ? `<button class="btn-primary btn-sm" id="peRun">✦ ${job.completed ? '继续抽取' : '开始抽取'}</button>` : ''}
+            ${job.items.length > 0 ? `<button class="btn-primary btn-sm" id="peConfirm" ${running || selItems.length === 0 ? 'disabled' : ''}>✓ 确认脱敏并入库（${selItems.length}）</button>` : ''}
+          </div>
+        `);
+
+        $('#peCancel')?.addEventListener('click', () => { STATE.personalExtractionJob = null; closeModal(); renderJobWidget(); render(); });
+        $('#peMin')?.addEventListener('click', () => { job.minimized = true; closeModal(); renderJobWidget(); showToast('已收起到右下角任务队列，随时点击恢复草稿'); });
+        $('#peToggleAll')?.addEventListener('click', () => {
+          const allChecked = selItems.length === job.items.length;
+          job.items.forEach(it => { it.checked = !allChecked; });
+          draw();
+        });
+        $$('[data-pe-chk]').forEach(el => el.addEventListener('change', () => {
+          const it = job.items.find(x => x.sourceCardId === el.dataset.peChk);
+          if (it) { it.checked = el.checked; draw(); }
+        }));
+        $$('[data-pe-title]').forEach(el => el.addEventListener('input', () => {
+          const it = job.items.find(x => x.sourceCardId === el.dataset.peTitle);
+          if (it) it.title = el.value;
+        }));
+        $$('[data-pe-body]').forEach(el => el.addEventListener('input', () => {
+          const it = job.items.find(x => x.sourceCardId === el.dataset.peBody);
+          if (it) it.content = el.value;
+        }));
+        $('#pePause')?.addEventListener('click', () => { job.status = 'paused'; draw(); renderJobWidget(); });
+        $('#peRun')?.addEventListener('click', () => {
+          job.status = 'running';
+          draw();
+          renderJobWidget();
+          const stepNext = () => {
+            if (!STATE.personalExtractionJob || STATE.personalExtractionJob.status !== 'running') return;
+            const start = job.completed * 2;
+            const batch = job.sources.slice(start, start + 2);
+            batch.forEach(src => {
+              if (!job.items.some(x => x.sourceCardId === src.id)) {
+                job.items.push({
+                  sourceCardId: src.id,
+                  checked: true,
+                  title: `${src.title.replace(/A 项目|B 项目|V4\.\d/g, '通用')}（脱敏方法论）`,
+                  content: src.content.replace(/客户A|A 项目|B 项目|陈工/g, '业务方') + '（已脱敏提炼为可跨项目复用的通用经验）'
+                });
+              }
+            });
+            job.completed++;
+            if (job.completed >= job.batches) {
+              job.status = 'done';
+            }
+            renderJobWidget();
+            if (!job.minimized) draw();
+            if (job.status === 'running') setTimeout(stepNext, 550);
+          };
+          setTimeout(stepNext, 450);
+        });
+        $('#peConfirm')?.addEventListener('click', () => {
+          const picked = job.items.filter(it => it.checked && it.title.trim() && it.content.trim());
+          picked.forEach(it => {
+            STATE.cards.unshift({
+              id: 'c-' + Date.now() + Math.random(), tier: 'personal', projectId: null, productId: null,
+              cardType: '案例经验', title: it.title.trim(), content: it.content.trim(),
+              originLabel: '个人通用层 / AI 批量脱敏沉淀', versionLabel: 'AI 抽取沉淀', usedCount: 0
+            });
+          });
+          STATE.personalExtractionJob = null;
+          closeModal(); renderJobWidget(); render();
+          showToast(`已沉淀 ${picked.length} 条个人知识至「个人通用层」`);
         });
       };
       draw();
