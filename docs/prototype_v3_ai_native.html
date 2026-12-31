@@ -1400,7 +1400,9 @@
         `)
       }
 
+      if (STATE.catalogJob) parts.push('<button class="job-pill" id="libResume">AI 智能整理 · ' + (STATE.catalogJob.status === 'done' ? '待确认' : STATE.catalogJob.status === 'running' ? '整理中' : '待开始') + ' ▴</button>')
       wrap.innerHTML = parts.join('')
+      $('#libResume')?.addEventListener('click',()=>libOrganize([]))
       $('#btnToggleJob')?.addEventListener('click', () => { job.panelOpen = !job.panelOpen; renderJobWidget(); })
       $('#btnMinJob')?.addEventListener('click', () => { job.panelOpen = false; renderJobWidget(); })
       $('#btnDismissJob')?.addEventListener('click', () => { STATE.activeJob = null; renderJobWidget(); })
@@ -1491,6 +1493,7 @@
         root.innerHTML = renderKnowledgeModule();
         bindKnowledgeModuleEvents();
       }
+      bindCatalog();
     }
 
     /* ============================================================
@@ -1786,10 +1789,10 @@
       const docs = STATE.deliverables.filter(d => d.projectId === p.id);
       const srcs = STATE.sources.filter(s => (s.tier === 'project' && s.projectId === p.id) || (s.tier === 'product' && p.productId && s.productId === p.productId));
       const isProductSpace = p.line === '产品' && !!p.productId;
-      const pCards = STATE.cards.filter(c =>
+      const pCards = libSelection(STATE.cards.filter(c =>
         (c.tier === 'project' && c.projectId === p.id) ||
         (isProductSpace && c.tier === 'product' && c.productId === p.productId)
-      );
+      ));
       const productCardCnt = pCards.filter(c => c.tier === 'product').length;
       const projCardCnt = pCards.length - productCardCnt;
 
@@ -1883,9 +1886,9 @@
               <button class="btn-ghost btn-sm" id="btnGoFullKb">进入三层知识库 →</button>
             </div>
           </div>
-          <div class="stack">
+          <div class="stack" data-catalog>
             ${pCards.map(c => `
-              <div class="sub-panel" style="flex-direction:row;align-items:center;justify-content:space-between;gap:12px;">
+              <div data-entry="${c.id}" class="sub-panel" style="flex-direction:row;align-items:center;justify-content:space-between;gap:12px;">
                 <div style="min-width:0;">
                   <div class="row wrap">
                     ${isProductSpace ? `<span class="badge ${TIER_CLS[c.tier]}">${c.tier === 'product' ? '产品标准层' : '项目专属'}</span>` : ''}
@@ -1935,7 +1938,7 @@
       $('#btnProjExtractPersonal')?.addEventListener('click', () => {
         const isProd = p.line === '产品' && !!p.productId;
         const pool = STATE.cards.filter(c => (c.tier === 'project' && c.projectId === p.id) || (isProd && c.tier === 'product' && c.productId === p.productId));
-        openPersonalExtractionModal(pool);
+        openPersonalExtractionModal(STATE.catalogVisible || pool);
       });
       $('#btnGoFullKb')?.addEventListener('click', () => { STATE.view = 'knowledge'; STATE.kbSubTab = 'cards'; render(); });
       bindKeyDocsEvents();
@@ -2675,14 +2678,220 @@
       `;
     }
 
+
+    function libEscape(text) {
+      const el = document.createElement('span');
+      el.textContent = String(text || '');
+      return el.innerHTML.replaceAll('"','&quot;');
+    }
+    function libScope(c) { return c.tier + '/' + (c.projectId || c.productId || ''); }
+    function libPath(c) {
+      return c.folder || ({c1:'审批流程/业务规则',c2:'审批流程/引擎配置',c3:'个人方法/联调经验',c4:'审批流程/接口与数据',c5:'项目实施/范围与计划',c6:'产品设计/界面与交互',c7:'产品设计/知识管理'})[c.id] || '未分类';
+    }
+    function libStage(c) {
+      return c.phase || (c.tier === 'personal' ? '通用方法' : c.tier === 'product' ? '日常业务' : c.id === 'c4' ? '开发与联调' : '需求与设计');
+    }
+    function libSelection(cards) {
+      const key = STATE.view + '/' + (STATE.view === 'projects' ? STATE.activeProjectId : STATE.cardTierFilter);
+      if (STATE.catalogKey !== key) {
+        STATE.catalogKey = key;
+        STATE.catalogFilter = '';
+        STATE.selectedCardIds = [];
+        STATE.catalogView = '知识卡片';
+      }
+      STATE.catalogPool = cards;
+      const filter = STATE.catalogFilter;
+      const visible = cards.filter(c => {
+        if (!filter) return true;
+        if (filter === '我的收藏') return c.favorite;
+        if (filter === '待确认') return c.cardType === '待确认项';
+        const path = STATE.byPhase ? libStage(c) : libPath(c);
+        return path === filter || path.startsWith(filter + '/');
+      });
+      STATE.selectedCardIds = STATE.selectedCardIds.filter(id => visible.some(c => c.id === id));
+      STATE.catalogVisible = visible;
+      return visible;
+    }
+    function libEditor(cards, previous = '') {
+      const first = cards[0];
+      const owners = [...new Map(STATE.catalogPool.map(c => [libScope(c), c])).values()];
+      const name = c => STATE.projects.find(p => p.id === c.projectId)?.name || STATE.products.find(p => p.id === c.productId)?.name || TIER_LABEL[c.tier];
+      const title = previous ? '管理分类' : first ? '调整分类与标签' : '新建分类';
+      openModal('知识目录', title, `
+        ${first ? '' : `<label class="field">适用空间<select class="sel" id="libOwner">${owners.map(c => `<option value="${libScope(c)}">${libEscape(name(c))}</option>`).join('')}</select></label>`}
+        <label class="field">分类路径<input class="inp" id="libPath" placeholder="一级/二级" value="${libEscape(previous || (first && libPath(first)))}"></label>
+        ${cards.length === 1 ? `<label class="field">阶段<input class="inp" id="libPhase" value="${libEscape(libStage(first))}"></label>
+        <label class="field">标签<input class="inp" id="libTags" value="${libEscape(first.labels)}"></label>` : ''}`,
+        `${previous ? '<button class="btn-danger" id="libRemove">移除分类</button>' : ''}<button class="btn-ghost" id="libCancel">取消</button><button class="btn-primary" id="libSave">保存分类</button>`, true);
+      const save = remove => {
+        const path = remove ? '未分类' : $('#libPath').value.trim();
+        if (!path || path.split('/').length > 2) return showToast('请输入一级或二级目录');
+        const scope = first ? libScope(first) : $('#libOwner').value;
+        const match = p => previous && (p === previous || p.startsWith(previous + '/'));
+        const moved = p => previous && !remove ? path + p.slice(previous.length) : path;
+        const targets = first ? cards : STATE.cards.filter(c => libScope(c) === scope && match(libPath(c)));
+        targets.forEach(c => { c.folder = moved(libPath(c)); c.manual = true; });
+        if (cards.length === 1) { first.phase = $('#libPhase').value; first.labels = $('#libTags').value; }
+        STATE.extraFolders = (STATE.extraFolders || []).filter(f => !(f.scope === scope && match(f.path)));
+        if (!first && !remove) STATE.extraFolders.push({scope,path});
+        STATE.catalogFilter = ''; STATE.byPhase = false; closeModal(); render();
+      };
+      $('#libCancel').onclick = closeModal;
+      $('#libSave').onclick = () => save(false);
+      $('#libRemove')?.addEventListener('click', () => save(true));
+    }
+    function libOrganize(cards) {
+      const job = STATE.catalogJob ||= cards.map(c => ({ card:c, path: /^审批流程/.test(libPath(c)) ? '审批流程/审批配置' : libPath(c), selected:!c.manual, phase:libStage(c), labels:c.labels || c.cardType, summary:c.content.slice(0,45) }));
+      const ready = job.status === 'done';
+      openModal('模拟任务', `AI 智能整理 · ${job.length} 张`,
+        `<div class="notice brand">按空间分批整理已有卡片，无需重新提取文档。手动分类默认不勾选，合并需另行确认。</div>` +
+        (ready ? job.map((r,i) => `<div class="sub-panel" data-suggest="${i}">
+          <label><input type="checkbox" ${r.selected?'checked':''}> ${libEscape(r.card.title)} · 原分类 ${libEscape(libPath(r.card))}</label>
+          ${['path','phase','labels','summary'].map((key,k) => `<label class="field">${['建议目录','阶段','标签','摘要'][k]}<input class="inp" data-key="${key}" value="${libEscape(r[key])}"></label>`).join('')}</div>`).join('') : ''),
+        `<button class="btn-ghost" id="libAbort">取消</button><button class="btn-ghost" id="libMin">收起 ▾</button>
+        <button class="btn-primary" id="libGo" ${job.status === 'running'?'disabled':''}>${ready?'应用分类':job.status === 'running'?'正在整理…':'开始整理'}</button>`);
+      $$('[data-suggest]').forEach(el => {
+        const row = job[el.dataset.suggest];
+        $('input',el).onchange = e => row.selected = e.target.checked;
+        $$('[data-key]',el).forEach(inp => inp.oninput = () => row[inp.dataset.key] = inp.value);
+      });
+      $('#libMin').onclick = () => { closeModal(); renderJobWidget(); };
+      const finish = () => { STATE.catalogJob = null; closeModal(); renderJobWidget(); render(); };
+      $('#libAbort').onclick = finish;
+      $('#libGo').onclick = () => {
+        if (!ready) {
+          job.status = 'running'; libOrganize(cards); renderJobWidget();
+          setTimeout(() => {
+            if (STATE.catalogJob !== job) return;
+            job.status = 'done'; renderJobWidget();
+            if ($('#modalMask').classList.contains('open') && $('#libGo')) libOrganize(cards);
+          }, 1400);
+          return;
+        }
+        job.filter(r => r.selected).forEach(r => Object.assign(r.card,{folder:r.path, phase:r.phase, labels:r.labels, summary:r.summary, manual:false}));
+        STATE.catalogFilter = ''; finish(); showToast('分类已更新，原卡正文保持不变');
+      };
+    }
+    function libCompose(cards, product) {
+      const first = cards[0];
+      if (!first || cards.some(c => libScope(c) !== libScope(first) || c.cardType === '待确认项') ||
+          (!product && (cards.length < 2 || cards.length > 16))) return showToast('请选择同一空间的 2 至 16 张已确认卡片');
+      const project = STATE.projects.find(p => p.id === first.projectId);
+      const title = product ? '产品化建议' : '整合知识卡片';
+      openModal('确认前预览', title,
+        `<div class="notice brand">${product?'请移除客户专属约定，提交后保留项目原卡。':'确认后归档原卡，出处可在历史变更中查看。'}</div>
+        <label class="field">标题<input class="inp" id="libTitle" value="${product?'通用流程配置建议':libEscape(first.title)}"></label>
+        <label class="field">正文<textarea class="inp" rows="6" id="libBody">${product?'建议将项目特有的业务条件改为可配置参数。':libEscape(cards.map(c=>c.content).join('\n'))}</textarea></label>`,
+        `<button class="btn-ghost" id="libCancel">取消</button><button class="btn-ghost" id="libDraft">${product?'AI 提炼通用能力':'AI 整合'}</button>
+         <button class="btn-primary" id="libConfirm">${product?'确认脱敏并提交产品层':'确认整合并归档原卡'}</button>`);
+      $('#libCancel').onclick = closeModal;
+      $('#libDraft').onclick = () => $('#libBody').value = product ? '建议支持按组织和适用条件配置流程参数，发布前需验证。' : [...new Set(cards.map(c => c.content))].join('\n');
+      $('#libConfirm').onclick = () => {
+        const title = $('#libTitle').value.trim(), content = $('#libBody').value.trim();
+        if (!title || !content) return showToast('请填写标题和正文');
+        const copy = { ...first, id:'lib-'+Date.now(), title:libEscape(title),content:libEscape(content),summary:'',usedCount:0,folder:libPath(first) };
+        if (product) Object.assign(copy,{tier:'product',projectId:null,productId:project.productId,originLabel:'项目经验脱敏沉淀',versionLabel:'产品化建议',prior:[],labels:''});
+        else {
+          copy.prior = cards.flatMap(c => [c,...(c.prior || [])]);
+          copy.versionLabel = '知识整合 · 已确认'; copy.originLabel = cards.map(c => c.originLabel).join(' + ');
+          STATE.cards = STATE.cards.filter(c => !cards.includes(c));
+        }
+        STATE.cards.unshift(copy); STATE.catalogView = '知识卡片'; closeModal(); render();
+      };
+    }
+    function bindCatalog() {
+      const list = $('[data-catalog]');
+      if (!list) return;
+      const cards = STATE.catalogVisible;
+      const chosen = cards.filter(c => STATE.selectedCardIds.includes(c.id));
+      const target = chosen.length ? chosen : cards;
+      const pool = STATE.catalogPool;
+      const axis = STATE.byPhase ? libStage : libPath;
+      const folders = (STATE.extraFolders || []).filter(f => pool.some(c => libScope(c) === f.scope)).map(f => f.path);
+      const paths = pool.map(axis).concat(STATE.byPhase ? [] : folders);
+      const keys = [...new Set(paths.flatMap(p => [p.split('/')[0],p]))].sort();
+      const group = STATE.catalogFilter;
+      const view = STATE.catalogView;
+      const shell = document.createElement('div');
+      shell.style.cssText = 'display:grid;grid-template-columns:190px minmax(0,1fr);gap:14px;align-items:start;font-family:Arial,"Microsoft YaHei",sans-serif';
+      list.before(shell);
+      const count = key => pool.filter(c => !key || (key === '我的收藏' ? c.favorite : key === '待确认' ? c.cardType === key : axis(c) === key || axis(c).startsWith(key + '/'))).length;
+      shell.innerHTML = `<aside class="sub-panel stack">
+        <div class="seg"><button id="libAreas" class="${STATE.byPhase?'':'active'}">业务领域</button><button id="libPhases" class="${STATE.byPhase?'active':''}">项目阶段</button></div>
+        ${['','我的收藏','待确认',...keys].map(key => `<button class="${key === group?'btn-primary':'btn-ghost'} btn-sm" style="justify-content:space-between" data-filter="${libEscape(key)}"><span>${key.includes('/')?'　↳ ':''}${libEscape(key.split('/').pop()) || '全部知识'}</span> ${count(key)}</button>`).join('')}
+        ${!STATE.byPhase && pool.length?`<button class="btn-ghost btn-xs" id="libNew">＋ 新建分类</button>${keys.includes(group)?'<button class="btn-ghost btn-xs" id="libManage">管理分类</button>':''}`:''}
+        </aside><div class="stack" id="libMain"><div class="row wrap">
+          ${['知识卡片','知识综述','关联文档','产品差异','历史变更','重复与整合'].map(v => `<button class="${view === v?'btn-primary':'btn-ghost'} btn-xs" data-cview="${v}">${v}</button>`).join('')}
+          <button class="btn-primary btn-xs" id="libSmart" ${!target.length&&!STATE.catalogJob?'disabled':''}>✦ AI 智能整理（${target.length}）</button>
+          ${chosen.length?'<button class="btn-ghost btn-xs" id="libMove">移动分类</button>':''}
+          ${chosen.length>1?'<button class="btn-ghost btn-xs" id="libMerge">整合所选</button>':''}</div></div>`;
+      const main = $('#libMain');
+      main.append(list);
+      const choose = filter => { STATE.catalogFilter = filter; STATE.selectedCardIds = []; render(); };
+      $('#libAreas').onclick = () => { STATE.byPhase = false; choose(''); };
+      $('#libPhases').onclick = () => { STATE.byPhase = true; choose(''); };
+      $('#libSmart').onclick = () => libOrganize(target);
+      $('#libNew')?.addEventListener('click',()=>libEditor([]));
+      $('#libManage')?.addEventListener('click',()=>libEditor([],group));
+      $('#libMove')?.addEventListener('click',()=>libEditor(chosen));
+      $('#libMerge')?.addEventListener('click',()=>libCompose(chosen,false));
+      $$('[data-cview]').forEach(b => b.onclick = () => { STATE.catalogView = b.dataset.cview; render(); });
+      $$('[data-filter]',shell).forEach(b => {
+        const key = b.dataset.filter;
+        b.onclick = () => choose(key);
+        if (STATE.byPhase || !keys.includes(key)) return;
+        b.ondragover = e => e.preventDefault();
+        b.ondrop = e => {
+          const source = cards.find(c => c.id === e.dataTransfer.getData('text/plain'));
+          if (!source) return;
+          (chosen.includes(source)?chosen:[source]).forEach(c => { c.folder = key; c.manual = true; });
+          choose(key);
+        };
+      });
+      $$('[data-entry]',list).forEach(el => {
+        const c = cards.find(x => x.id === el.dataset.entry);
+        el.draggable = true;
+        el.ondragstart = e => e.dataTransfer.setData('text/plain',c.id);
+        const d = document.createElement('details');
+        const hasProduct = c.tier === 'project' && STATE.projects.some(p => p.id === c.projectId && p.productId);
+        d.innerHTML = `<summary style="cursor:pointer"><span class="badge brand">${libEscape(libPath(c))}</span> ${libEscape(c.title)}
+          <span class="ct-sub">${libEscape(libStage(c))} · ${libEscape(c.labels || c.cardType)}</span></summary>
+          <div class="row wrap"><button class="btn-ghost btn-xs" data-star>${c.favorite?'★ 取消收藏':'☆ 收藏'}</button>
+          <button class="btn-ghost btn-xs" data-edit>分类与标签</button>${hasProduct?'<button class="btn-ghost btn-xs" data-product>沉淀至产品层</button>':''}</div>`;
+        el.before(d); d.append(el);
+        $('[data-star]',d).onclick = () => { c.favorite = !c.favorite; render(); };
+        $('[data-edit]',d).onclick = () => libEditor([c]);
+        $('[data-product]',d)?.addEventListener('click',()=>libCompose([c],true));
+      });
+      if (view === '知识卡片') return;
+      list.style.display = 'none';
+      const panel = document.createElement('div'); panel.className = 'sub-panel stack'; main.append(panel);
+      const detail = c => `<details><summary>${libEscape(c.title)} · ${libEscape(c.originLabel)}</summary>${libEscape(c.content)}</details>`;
+      if (view === '知识综述') panel.innerHTML = cards.map(c => `<strong>${libEscape(libPath(c))}</strong>${libEscape(c.summary || c.content)}`).join('');
+      if (view === '关联文档') panel.innerHTML = cards.flatMap(c => [c,...(c.prior || [])]).map(detail).join('');
+      if (view === '历史变更') panel.innerHTML = cards.flatMap(c => c.prior || []).map(detail).join('') || '暂无整合记录';
+      if (view === '产品差异') {
+        const own = target.filter(c => c.tier === 'project');
+        const project = STATE.projects.find(p => p.id === own[0]?.projectId);
+        const base = STATE.cards.filter(c => c.tier === 'product' && c.productId === project?.productId && c.versionLabel !== '产品化建议');
+        panel.innerHTML = !project?.productId || own.some(c => c.projectId !== project.id) ? '请先进入具体项目或勾选同一项目的卡片。' :
+          `<b>产品基线</b>${base.map(detail).join('')}<b>项目方案</b>${own.map(detail).join('')}客户定制差异不自动判为冲突。`;
+      }
+      if (view === '重复与整合') {
+        const pair = cards.filter(c => ['c1','c4'].includes(c.id));
+        panel.innerHTML = pair.length === 2 ? '互补建议 · 审批阈值规则及其实现位置，请复核适用条件。' + pair.map(detail).join('') + '<button class="btn-primary btn-sm" id="libPair">预览整合</button>' : '暂无关联建议，可手选同空间卡片进行整合。';
+        $('#libPair')?.addEventListener('click',()=>libCompose(pair,false));
+      }
+    }
+
     function renderKbCards() {
       const q = STATE.cardSearch.trim().toLowerCase();
-      const list = STATE.cards.filter(c => {
+      const list = libSelection(STATE.cards.filter(c => {
         if (STATE.cardTierFilter !== 'all' && c.tier !== STATE.cardTierFilter) return false;
         if (STATE.cardTypeFilter !== 'all' && c.cardType !== STATE.cardTypeFilter) return false;
         if (q && !(c.title + c.content + c.originLabel).toLowerCase().includes(q)) return false;
         return true;
-      });
+      }));
       const selCnt = STATE.selectedCardIds.length
       const extractPool = list.filter(c => c.tier !== 'personal' && c.cardType !== '待确认项' && (!selCnt || STATE.selectedCardIds.includes(c.id)))
       return `
@@ -2715,12 +2924,12 @@
             </div>
           </div>
         ` : ''}
-        <div class="stack">
+        <div class="stack" data-catalog>
           ${list.map(c => {
             const p = STATE.projects.find(x => x.id === c.projectId);
             const isSel = STATE.selectedCardIds.includes(c.id);
             return `
-              <div class="card" style="flex-direction:row;align-items:flex-start;justify-content:space-between;gap:12px;${isSel ? 'border-color:var(--brand);background:var(--brand-soft);' : ''}">
+              <div data-entry="${c.id}" class="card" style="flex-direction:row;align-items:flex-start;justify-content:space-between;gap:12px;${isSel ? 'border-color:var(--brand);background:var(--brand-soft);' : ''}">
                 <input type="checkbox" data-chk-card="${c.id}" ${isSel ? 'checked' : ''} style="margin-top:4px;accent-color:var(--brand);width:15px;height:15px;" />
                 <div class="stack" style="gap:4px;min-width:0;flex:1;">
                   <div class="row wrap">

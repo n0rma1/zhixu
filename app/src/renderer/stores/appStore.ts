@@ -44,6 +44,8 @@ export type ModalState =
   | { type: 'newProject' }
   | { type: 'folderScan'; projectId?: string }
   | { type: 'curateSource'; sourceId: string }
+  | { type: 'organize' }
+  | { type: 'compose'; kind: import('@shared/knowledge-library').Composition['kind']; ids: string[] }
   | { type: 'extractPersonal' }
   | { type: 'promote'; cardId: string }
   | { type: 'confirmCard'; cardId: string }
@@ -161,6 +163,7 @@ interface AppState {
   products: Product[]
   projects: Project[]
   sources: DataSource[]
+  library: BootstrapPayload['library']
   cards: KnowledgeCard[]
   queue: KnowledgeCard[]
   conflicts: ConflictRecord[]
@@ -244,6 +247,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   products: [],
   projects: [],
   sources: [],
+  library: { byId: {}, history: {}, folders: [] },
   cards: [],
   queue: [],
   conflicts: [],
@@ -287,6 +291,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         products: data.products,
         projects: data.projects,
         sources: data.sources,
+        library: data.library ?? state.library,
         cards: data.cards,
         queue: data.queue,
         conflicts: data.conflicts,

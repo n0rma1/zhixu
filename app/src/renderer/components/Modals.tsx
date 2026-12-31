@@ -16,6 +16,7 @@ import type {
   WorkLine
 } from '@shared/types/domain'
 import { useAppStore } from '../stores/appStore'
+import { CompositionDialog, OrganizeDialog } from './LibraryDialogs'
 import { KnowledgeModals } from './KnowledgeModals'
 import { PersonalKnowledgeModal } from './PersonalKnowledge'
 import { OnboardingModal } from './OnboardingModal'
@@ -44,6 +45,8 @@ export const ModalsRoot: React.FC = () => {
   if (modal.type === 'addProvider') return <AddProviderModal />
   if (modal.type === 'newProject') return <NewProjectModal />
   if (modal.type === 'folderScan') return <FolderScanModal />
+  if (modal.type === 'organize') return <OrganizeDialog />
+  if (modal.type === 'compose') return <CompositionDialog kind={modal.kind} ids={modal.ids} />
   if (modal.type === 'extractPersonal') return <PersonalKnowledgeModal />
   if (modal.type === 'promote') return <PromoteModal />
   if (modal.type === 'export') return <ExportDeliverableModal />

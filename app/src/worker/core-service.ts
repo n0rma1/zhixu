@@ -50,6 +50,7 @@ import {
 } from './generation/pipeline'
 import { extractFullTextFromContent, extractReqIds, runDeterministicQaCheck } from './generation/qa-checker'
 import { parseSampleToTemplateDraft } from './generation/template-parser'
+import { KnowledgeLibraryService } from './ingestion/library'
 import { previewConflictMerge } from './ingestion/conflict-merge'
 import { parseLocalFile } from './ingestion/parsers'
 import { buildDocumentRichPreview } from './ingestion/parsers/preview'
@@ -65,6 +66,7 @@ export type SecretEncryptorFn = (plain: string) => Promise<string>
 export class ZhixuCoreService {
   readonly dbCtx: ZhixuDbContext
   readonly repos: Repositories
+  readonly library: KnowledgeLibraryService
   readonly gateway: ModelGateway
   readonly watcher: SourceWatcherManager
   private readonly activeAborts = new Map<string, AbortController>()
@@ -81,6 +83,7 @@ export class ZhixuCoreService {
     this.repos = createRepositories(this.dbCtx.db, dataDir)
     ensureBaseDefaults(this.repos, dataDir)
     this.gateway = new ModelGateway(this.repos, decryptSecret)
+    this.library = new KnowledgeLibraryService(this.dbCtx.db, this.repos, this.gateway)
     this.watcher = new SourceWatcherManager((sourceId, paths) => {
       this.emitEvent(IPC_EVENTS.SOURCE_FILE_CHANGED, { sourceId, paths })
       const src = this.repos.kb.getSource(sourceId)
@@ -109,14 +112,16 @@ export class ZhixuCoreService {
   }
 
   getBootstrap(): BootstrapPayload {
+    const cards = this.repos.kb.listCards({ status: 'active' })
     return {
+      library: this.library.load(cards),
       platform: process.platform as 'darwin' | 'win32' | 'linux',
       appVersion: this.appVersion,
       settings: this.repos.settings.getSettings(),
       products: this.repos.projects.listProducts(),
       projects: this.repos.projects.listProjects(),
       sources: this.repos.kb.listSources(),
-      cards: this.repos.kb.listCards({ status: 'active' }),
+      cards,
       queue: this.repos.kb.listQueue(),
       conflicts: this.repos.kb.listConflicts('open'),
       templates: this.repos.templates.listTemplates(),
@@ -299,6 +304,14 @@ export class ZhixuCoreService {
         return { removed: true }
 
       // ==================== Knowledge Base ====================
+      case IPC_CHANNELS.KB_LIBRARY_CHANGE:
+        return this.library.change(p)
+      case IPC_CHANNELS.KB_ORGANIZE:
+        return this.library.organize(p.ids)
+      case IPC_CHANNELS.KB_COMPOSE:
+        return this.library.compose(p)
+      case IPC_CHANNELS.KB_APPLY_COMPOSITION:
+        return this.library.confirm(p)
       case IPC_CHANNELS.KB_LIST_CARDS:
         return this.repos.kb.listCards({
           tier: (p.tier as KnowledgeTier | 'all') || 'all',

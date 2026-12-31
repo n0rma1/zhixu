@@ -96,6 +96,7 @@ export function clearBusinessData(db: Database.Database): void {
       DELETE FROM deliverables;
       DELETE FROM conflict_records;
       DELETE FROM knowledge_cards_fts;
+      DELETE FROM knowledge_folders;
       DELETE FROM knowledge_cards;
       DELETE FROM file_chunks;
       DELETE FROM raw_files;

@@ -1,23 +1,18 @@
 import React, { useMemo, useState } from 'react'
 import {
-  Archive,
   Check,
-  CheckCircle2,
-  Edit3,
   FolderSearch,
-  ListTodo,
   Plus,
   RefreshCw,
-  Shield,
   Sparkles,
   Trash2
 } from 'lucide-react'
 import { TIER_LABELS } from '@shared/constants/playbooks'
 import { IPC_CHANNELS } from '@shared/ipc/channels'
-import type { KnowledgeCardType, KnowledgeTier } from '@shared/types/domain'
+import type { KnowledgeTier } from '@shared/types/domain'
 import { ConflictHistory } from '../components/ConflictHistory'
 import { ConflictActions } from '../components/ConflictActions'
-import { ExtractPersonalButton } from '../components/PersonalKnowledge'
+import { KnowledgeLibrary } from '../components/KnowledgeLibrary'
 import { KeyDocsPanel } from '../components/KeyDocsPanel'
 import { useAppStore } from '../stores/appStore'
 import { SettingsPage } from './SettingsPage'
@@ -52,19 +47,12 @@ export const KbPage: React.FC = () => {
   } = useAppStore()
 
   const [tierFilter, setTierFilter] = useState<'all' | KnowledgeTier>('all')
-  const [typeFilter, setTypeFilter] = useState<'all' | KnowledgeCardType>('all')
-  const [search, setSearch] = useState('')
   const [queueSearch, setQueueSearch] = useState('')
-  const [selectedCardIds, setSelectedCardIds] = useState<Set<string>>(new Set())
   const [selectedQueueIds, setSelectedQueueIds] = useState<Set<string>>(new Set())
   const [selectedLinkId, setSelectedLinkId] = useState<string>('')
   const [newHabitText, setNewHabitText] = useState('')
   const [addingHabit, setAddingHabit] = useState(false)
 
-  const pendingConfirmCount = useMemo(
-    () => cards.filter((c) => c.cardType === '待确认项').length,
-    [cards]
-  )
   const conflictCardIds = useMemo(
     () => new Set(conflicts.map((cf) => cf.newCardId)),
     [conflicts]
@@ -74,16 +62,6 @@ export const KbPage: React.FC = () => {
     [queue, conflictCardIds]
   )
   const reviewCount = conflicts.length
-
-  const filteredCards = cards.filter((c) => {
-    if (tierFilter !== 'all' && c.tier !== tierFilter) return false
-    if (typeFilter !== 'all' && c.cardType !== typeFilter) return false
-    if (search.trim()) {
-      const q = search.trim().toLowerCase()
-      if (!(c.title + c.content + c.originLabel).toLowerCase().includes(q)) return false
-    }
-    return true
-  })
 
   const filteredQueue = useMemo(() => {
     const q = queueSearch.trim().toLowerCase()
@@ -235,47 +213,6 @@ export const KbPage: React.FC = () => {
       setSelectedQueueIds(new Set())
       await bootstrap()
       toast(`已清理驳回 ${res.rejected} 条候选卡片`)
-    }
-  }
-
-  const convertCardToTodo = async (id: string) => {
-    const todo = await invoke(IPC_CHANNELS.KB_CARD_TO_TODO, { id })
-    if (todo) {
-      await bootstrap()
-      toast('已转为项目待办，可在「项目与计划 → 计划排期与待办」持续跟进')
-    }
-  }
-
-  const archiveCard = async (id: string) => {
-    await invoke(IPC_CHANNELS.KB_ARCHIVE_CARD, { id })
-    setSelectedCardIds((prev) => {
-      const next = new Set(prev)
-      next.delete(id)
-      return next
-    })
-    await bootstrap()
-    toast('已归档该卡片（退出新检索候选，历史交付物快照不受影响）')
-  }
-
-  const batchArchiveSelectedCards = async () => {
-    const ids = Array.from(selectedCardIds)
-    if (ids.length === 0) return
-    const res = await invoke<{ archived: number }>(IPC_CHANNELS.KB_BATCH_ARCHIVE_CARDS, { ids })
-    if (res) {
-      setSelectedCardIds(new Set())
-      await bootstrap()
-      toast(`已批量归档 ${res.archived} 张知识卡片`)
-    }
-  }
-
-  const batchSelectedCardsToTodo = async () => {
-    const ids = Array.from(selectedCardIds)
-    if (ids.length === 0) return
-    const res = await invoke<{ created: number }>(IPC_CHANNELS.KB_BATCH_CARDS_TO_TODO, { ids })
-    if (res) {
-      setSelectedCardIds(new Set())
-      await bootstrap()
-      toast(`已批量将 ${res.created} 张知识卡片转为跟进待办`)
     }
   }
 
@@ -512,228 +449,8 @@ export const KbPage: React.FC = () => {
                 </button>
               ))}
             </div>
-            <select
-              value={typeFilter}
-              onChange={(e) => setTypeFilter(e.target.value as typeof typeFilter)}
-              style={{ maxWidth: 150 }}
-            >
-              <option value="all">全部卡片类型</option>
-              {(
-                [
-                  '业务规则',
-                  '功能能力',
-                  '接口与数据',
-                  '关键决策',
-                  '案例经验',
-                  '待确认项',
-                  '术语与口径',
-                  '项目状态'
-                ] as const
-              ).map((tp) => (
-                <option key={tp} value={tp}>
-                  {tp}
-                </option>
-              ))}
-            </select>
-            {pendingConfirmCount > 0 && (
-              <button
-                className={`btn sm ${typeFilter === '待确认项' ? 'solid' : 'soft'}`}
-                onClick={() => setTypeFilter(typeFilter === '待确认项' ? 'all' : '待确认项')}
-              >
-                <CheckCircle2 size={13} /> 仅看待确认项 ({pendingConfirmCount})
-              </button>
-            )}
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="检索标题、正文或文件出处…"
-              style={{ maxWidth: 260 }}
-            />
           </div>
-
-          {/* Batch selection & operations toolbar */}
-          {filteredCards.length > 0 && (
-            <div
-              className="card card-pad between wrap gap8"
-              style={{ padding: '10px 14px' }}
-            >
-              <div className="row wrap gap6">
-                <button
-                  className="btn ghost xs"
-                  onClick={() => {
-                    if (selectedCardIds.size === filteredCards.length) {
-                      setSelectedCardIds(new Set())
-                    } else {
-                      setSelectedCardIds(new Set(filteredCards.map((c) => c.id)))
-                    }
-                  }}
-                >
-                  {selectedCardIds.size === filteredCards.length
-                    ? '取消全选'
-                    : `全选当前 (${filteredCards.length})`}
-                </button>
-                {pendingConfirmCount > 0 && (
-                  <button
-                    className="btn ghost xs"
-                    onClick={() =>
-                      setSelectedCardIds(
-                        new Set(
-                          filteredCards
-                            .filter((c) => c.cardType === '待确认项')
-                            .map((c) => c.id)
-                        )
-                      )
-                    }
-                  >
-                    仅选待确认项 ({filteredCards.filter((c) => c.cardType === '待确认项').length})
-                  </button>
-                )}
-                {selectedCardIds.size > 0 && (
-                  <button
-                    className="btn ghost xs"
-                    onClick={() => setSelectedCardIds(new Set())}
-                  >
-                    清空勾选
-                  </button>
-                )}
-                <span className="subtle">
-                  已选 <strong>{selectedCardIds.size}</strong> 张卡片
-                </span>
-              </div>
-              <div className="row wrap gap6">
-                <ExtractPersonalButton visible={filteredCards} selected={selectedCardIds} />
-                <button
-                  className="btn solid xs"
-                  disabled={selectedCardIds.size === 0}
-                  onClick={() => {
-                    const ids = Array.from(selectedCardIds)
-                    setSelectedCardIds(new Set())
-                    setModal({ type: 'batchConfirmCards', cardIds: ids })
-                  }}
-                >
-                  <CheckCircle2 size={12} /> 批量确认结论 ({selectedCardIds.size})
-                </button>
-                <button
-                  className="btn soft xs"
-                  disabled={selectedCardIds.size === 0}
-                  onClick={batchSelectedCardsToTodo}
-                >
-                  <ListTodo size={12} /> 批量转待办 ({selectedCardIds.size})
-                </button>
-                <button
-                  className="btn danger xs"
-                  disabled={selectedCardIds.size === 0}
-                  onClick={batchArchiveSelectedCards}
-                >
-                  <Archive size={12} /> 批量归档 ({selectedCardIds.size})
-                </button>
-              </div>
-            </div>
-          )}
-
-          <div className="card">
-            {filteredCards.map((c) => {
-              const isPendingConfirm = c.cardType === '待确认项'
-              const isChecked = selectedCardIds.has(c.id)
-              return (
-                <div
-                  key={c.id}
-                  className="lrow"
-                  style={{
-                    alignItems: 'flex-start',
-                    background: isChecked
-                      ? 'var(--brand-soft)'
-                      : isPendingConfirm
-                        ? 'var(--amber-soft)'
-                        : undefined
-                  }}
-                >
-                  <input
-                    type="checkbox"
-                    style={{ width: 15, height: 15, marginTop: 3, flexShrink: 0 }}
-                    checked={isChecked}
-                    onChange={() =>
-                      setSelectedCardIds((prev) => {
-                        const next = new Set(prev)
-                        if (next.has(c.id)) next.delete(c.id)
-                        else next.add(c.id)
-                        return next
-                      })
-                    }
-                  />
-                  <div className="col flex1 gap4">
-                    <div className="row wrap gap6">
-                      <span className={`pill ${tierColor(c.tier)}`}>{TIER_LABELS[c.tier]}</span>
-                      <span className={`pill ${isPendingConfirm ? 'amber' : ''}`}>{c.cardType}</span>
-                      <strong>{c.title}</strong>
-                      {c.projectId && (
-                        <span className="subtle">
-                          · {projects.find((p) => p.id === c.projectId)?.name || ''}
-                        </span>
-                      )}
-                    </div>
-                    <div
-                      style={{
-                        fontSize: 12.5,
-                        color: 'var(--text-2)',
-                        lineHeight: 1.6,
-                        whiteSpace: 'pre-wrap'
-                      }}
-                    >
-                      {c.content}
-                    </div>
-                    <div className="row wrap gap10 subtle">
-                      <span className="mono">出处：{c.originLabel}</span>
-                      <span>版本：{c.versionLabel}</span>
-                      <span>被引用 {c.usedCount} 次</span>
-                    </div>
-                  </div>
-                  <div className="row wrap gap6" style={{ justifyContent: 'flex-end', maxWidth: 330 }}>
-                    {isPendingConfirm && (
-                      <>
-                        <button
-                          className="btn solid xs"
-                          onClick={() => setModal({ type: 'confirmCard', cardId: c.id })}
-                        >
-                          <CheckCircle2 size={12} /> 确认结论
-                        </button>
-                        <button className="btn soft xs" onClick={() => convertCardToTodo(c.id)}>
-                          <ListTodo size={12} /> 转待办
-                        </button>
-                      </>
-                    )}
-                    <button
-                      className="btn ghost xs"
-                      onClick={() => setModal({ type: 'editCard', cardId: c.id })}
-                    >
-                      <Edit3 size={12} /> 编辑
-                    </button>
-                    {c.tier !== 'personal' && (
-                      <button
-                        className="btn purple xs"
-                        onClick={() => setModal({ type: 'promote', cardId: c.id })}
-                      >
-                        <Shield size={12} /> 沉淀至个人层
-                      </button>
-                    )}
-                    <button
-                      className="btn ghost xs"
-                      onClick={() => archiveCard(c.id)}
-                      title="归档（不再参与新检索）"
-                    >
-                      <Archive size={12} /> 归档
-                    </button>
-                  </div>
-                </div>
-              )
-            })}
-            {filteredCards.length === 0 && (
-              <div className="card-pad subtle">
-                暂无匹配的知识卡片。可前往「目录挂载与关联 → 整理与提炼工作流」精选关键文档提炼。
-              </div>
-            )}
-          </div>
+          <KnowledgeLibrary key={tierFilter} tier={tierFilter} pool={cards.filter((c) => tierFilter === 'all' || c.tier === tierFilter)} />
         </div>
       )}
 

@@ -664,6 +664,7 @@ export interface DynamicCanvasSpec {
 }
 
 export interface BootstrapPayload {
+  library: import('../knowledge-library').Library
   platform: 'darwin' | 'win32' | 'linux'
   appVersion: string
   settings: AppSettings

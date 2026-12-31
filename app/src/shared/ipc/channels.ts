@@ -46,6 +46,10 @@ export const IPC_CHANNELS = {
   SOURCE_REMOVE: 'source:remove',
 
   // Knowledge Base
+  KB_LIBRARY_CHANGE: 'kb:libraryChange',
+  KB_ORGANIZE: 'kb:organize',
+  KB_COMPOSE: 'kb:compose',
+  KB_APPLY_COMPOSITION: 'kb:applyComposition',
   KB_LIST_CARDS: 'kb:listCards',
   KB_GET_CARD: 'kb:getCard',
   KB_CREATE_CARD: 'kb:createCard',

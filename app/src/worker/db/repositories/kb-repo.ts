@@ -556,6 +556,12 @@ export class KnowledgeRepository {
           ts,
           id
         )
+      if (nextTitle !== cur.title || nextContent !== cur.content ||
+          (patch.applicableCondition !== undefined && patch.applicableCondition !== cur.applicableCondition)) {
+        this.db.prepare(`UPDATE knowledge_placements SET detail_json =
+          json_set(detail_json, '$.summary', '', '$.related', json('[]'), '$.reason', ''), updated_at = ?
+          WHERE card_id = ?`).run(ts, id)
+      }
       this.upsertFts(id, nextTitle, nextContent, cur.originLabel)
     })
     tx()

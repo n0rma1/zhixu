@@ -1,6 +1,7 @@
 import fs from 'fs'
 import path from 'path'
 import Database from 'better-sqlite3'
+import { LIBRARY_SQL } from './migrations/005_library'
 import { INIT_SQL } from './migrations/001_init'
 import { CONFLICT_RESOLUTIONS_SQL } from './migrations/004_conflict_resolutions'
 
@@ -117,4 +118,5 @@ export function runMigrations(db: Database.Database): void {
     db.exec(CONFLICT_RESOLUTIONS_SQL)
     db.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (4, ?)').run(new Date().toISOString())
   })()
+  db.transaction(() => db.exec(LIBRARY_SQL))()
 }

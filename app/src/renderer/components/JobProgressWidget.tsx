@@ -11,14 +11,27 @@ import {
   X
 } from 'lucide-react'
 import { useAppStore } from '../stores/appStore'
+import { useOrganization } from '../stores/organization'
 import { usePersonalExtraction } from '../stores/personalExtraction'
 
 export const JobProgressWidget: React.FC = () => (
   <div className="job-widget-wrap">
     <SourceJob />
     <PersonalExtractionPill />
+    <OrganizationPill />
   </div>
 )
+
+function OrganizationPill() {
+  const job = useOrganization((s) => s.job)
+  const { modal, setModal } = useAppStore()
+  if (!job || modal.type === 'organize') return null
+  const status = { ready: '待开始', running: '整理中', failed: '待重试', done: '待确认' }[job.status]
+  return <button className="job-pill" onClick={() => setModal({ type: 'organize' })}>
+    {job.status === 'running' ? <Loader2 className="spin" size={14}/> : <Sparkles size={14}/>}
+    AI 智能整理 · {job.completed}/{job.batches.length} 批 · {status}<ChevronUp size={14}/>
+  </button>
+}
 
 function PersonalExtractionPill() {
   const job = usePersonalExtraction((state) => state.job)
