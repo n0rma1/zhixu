@@ -1387,6 +1387,7 @@
         const pDone = pJob.status === 'done'
         const pLabel = pJob.status === 'running'
           ? `第 ${Math.min(pJob.completed + 1, pJob.batches)}/${pJob.batches} 批`
+          : pJob.status === 'failed' ? `第 ${pJob.completed + 1} 批待重试`
           : pJob.status === 'paused'
             ? `已暂停 · ${pJob.completed}/${pJob.batches} 批`
             : pDone
@@ -4163,6 +4164,7 @@
           sources: srcs,
           batches: Math.max(1, Math.ceil(srcs.length / 2)),
           completed: 0,
+          providerId: STATE.taskRoutes.extract,
           status: 'ready',
           minimized: false,
           items: []
@@ -4179,6 +4181,7 @@
         const projCnt = job.sources.length - prodCnt;
         const selItems = job.items.filter(it => it.checked);
         const running = job.status === 'running';
+        const failed = job.status === 'failed';
         const done = job.status === 'done';
 
         openModal('个人知识沉淀', 'AI 抽取个人知识', `
@@ -4191,6 +4194,13 @@
             <strong>已处理 ${job.completed} / ${job.batches} 批 · 提炼 ${job.items.length} 条</strong>
             ${job.items.length > 0 ? `<button class="btn-ghost btn-xs" id="peToggleAll">${selItems.length === job.items.length ? '取消全选' : '全选'}</button>` : ''}
           </div>
+          ${failed ? `<div class="notice amber" role="alert"><strong>第 ${job.completed + 1} 批抽取失败 · ${Math.min(2,job.sources.length-job.completed*2)} 张</strong>
+            <div>${libEscape(job.failedProvider)} · 模型上游服务暂时不可用（HTTP 502）。请稍后重试，或更换本次抽取模型。</div>
+            <div>${job.completed?'已完成的批次和草稿已保留，重试从本批继续。':'尚未完成任何批次，未写入个人层。'}</div></div>` : ''}
+          ${!done ? `<div class="row wrap"><label>本次抽取模型 <select id="peModel" class="sel sm" ${running?'disabled':''}>
+            ${STATE.providers.map(p=>`<option value="${p.id}" ${p.id===job.providerId?'selected':''}>${p.id===STATE.taskRoutes.extract?'跟随设置 · ':''}${libEscape(p.name)}</option>`).join('')}
+            </select></label><span class="ct-sub">仅对本批和后续批次生效，不修改全局设置。</span>
+            ${!running ? '<button id="peFail" class="btn-ghost btn-xs">演示上游故障</button>' : ''}</div>` : ''}
           <div class="stack" style="gap:8px;max-height:42vh;overflow-y:auto;">
             ${job.items.map(it => {
               const src = job.sources.find(c => c.id === it.sourceCardId);
@@ -4207,7 +4217,7 @@
                 </div>
               `;
             }).join('')}
-            ${job.items.length === 0 ? '<div class="ct-sub">点击下方「开始抽取」启动分批脱敏提炼，进行中可随时「收起」挂到右下角任务队列。</div>' : ''}
+            ${job.status === 'ready' ? '<div class="ct-sub">点击下方「开始抽取」启动分批脱敏提炼，进行中可随时「收起」挂到右下角任务队列。</div>' : ''}
           </div>
         `, `
           <div class="row wrap" style="gap:6px;">
@@ -4215,11 +4225,16 @@
             ${job.status !== 'ready' ? '<button class="btn-ghost btn-sm" id="peMin">▾ 收起到右下角任务队列</button>' : ''}
           </div>
           <div class="row wrap" style="gap:6px;">
-            ${running ? '<button class="btn-ghost btn-sm" id="pePause">⏸ 暂停</button>' : !done ? `<button class="btn-primary btn-sm" id="peRun">✦ ${job.completed ? '继续抽取' : '开始抽取'}</button>` : ''}
+            ${running ? '<button class="btn-ghost btn-sm" id="pePause">⏸ 暂停</button>' : !done ? `<button class="btn-primary btn-sm" id="peRun">✦ ${failed ? '重试本批' : job.completed ? '继续抽取' : '开始抽取'}</button>` : ''}
             ${job.items.length > 0 ? `<button class="btn-primary btn-sm" id="peConfirm" ${running || selItems.length === 0 ? 'disabled' : ''}>✓ 确认脱敏并入库（${selItems.length}）</button>` : ''}
           </div>
         `);
 
+        $('#peModel')?.addEventListener('change', e => { job.providerId = e.target.value; });
+        $('#peFail')?.addEventListener('click', () => {
+          job.failedProvider = STATE.providers.find(p=>p.id===job.providerId)?.name;
+          job.status = 'failed'; draw(); renderJobWidget();
+        });
         $('#peCancel')?.addEventListener('click', () => { STATE.personalExtractionJob = null; closeModal(); renderJobWidget(); render(); });
         $('#peMin')?.addEventListener('click', () => { job.minimized = true; closeModal(); renderJobWidget(); showToast('已收起到右下角任务队列，随时点击恢复草稿'); });
         $('#peToggleAll')?.addEventListener('click', () => {

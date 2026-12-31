@@ -53,3 +53,20 @@ it('discards late responses after cancellation without affecting the next task',
   expect(extract).toHaveBeenCalledTimes(1)
   expect(state().job).toMatchObject({ status: 'ready', completed: 0, items: [] })
 })
+
+it('keeps the failed batch and diagnostic while minimized and clears it only on retry', async () => {
+  state().prepare(cards)
+  const failure = vi.fn(async (ids: string[]) => {
+    if (ids[0] === '8') throw new Error('HTTP 502')
+    return [draft(ids[0])]
+  })
+  await state().run(failure, [])
+  state().prepare(cards)
+  state().selectProvider('codex')
+  expect(state().job).toMatchObject({ completed: 1, status: 'failed', error: 'HTTP 502', providerId: 'codex' })
+  const retry = vi.fn(async (ids: string[]) => [draft(ids[0])])
+  await state().run(retry, [])
+  expect(retry.mock.calls.map(([ids]) => ids[0])).toEqual(['8', '16'])
+  expect(state().job?.items).toHaveLength(3)
+  expect(state().job?.error).toBeUndefined()
+})

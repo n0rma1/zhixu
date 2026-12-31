@@ -486,7 +486,7 @@ export class ZhixuCoreService {
         return cf
       }
       case IPC_CHANNELS.KB_EXTRACT_PERSONAL:
-        return extractPersonalKnowledge(this.repos, this.gateway, p.cardIds)
+        return extractPersonalKnowledge(this.repos, this.gateway, p.cardIds, p.providerId)
       case IPC_CHANNELS.KB_CONFIRM_PERSONAL:
         return this.dbCtx.db.transaction(() => confirmPersonalKnowledge(this.repos, p.drafts))()
       case IPC_CHANNELS.KB_PREVIEW_PROMOTE:

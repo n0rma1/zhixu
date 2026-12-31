@@ -8,6 +8,8 @@ interface ExtractionJob {
   sources: KnowledgeCard[]
   batches: string[][]
   completed: number
+  providerId?: string
+  error?: string
   items: Candidate[]
   status: 'ready' | 'running' | 'pausing' | 'paused' | 'failed' | 'done'
 }
@@ -19,6 +21,7 @@ interface ExtractionState {
     extract: (ids: string[]) => Promise<PersonalKnowledgeDraft[] | null>,
     personal: KnowledgeCard[]
   ) => Promise<void>
+  selectProvider: (providerId: string) => void
   pause: () => void
   setItems: (items: Candidate[]) => void
   dismiss: () => void
@@ -35,18 +38,22 @@ export const usePersonalExtraction = create<ExtractionState>((set, get) => ({
     const initial = get().job
     if (!initial || !['ready', 'paused', 'failed'].includes(initial.status)) return
     const { batches } = initial
-    set({ job: { ...initial, status: 'running' } })
+    set({ job: { ...initial, error: undefined, status: 'running' } })
     const seen = new Set([
       ...personal.map((c) => c.content.trim()),
       ...initial.items.map((c) => c.content.trim())
     ])
     for (let i = initial.completed; i < batches.length; i++) {
-      const result = await extract(batches[i])
+      let error = '未收到抽取结果，请重试本批。'
+      const result = await extract(batches[i]).catch((e) => {
+        if (e instanceof Error && e.message) error = e.message
+        return null
+      })
       const job = get().job
       // A cancelled request can finish after another extraction has started.
       if (!job || job.batches !== batches) return
       if (!result) {
-        set({ job: { ...job, status: 'failed' } })
+        set({ job: { ...job, error, status: 'failed' } })
         return
       }
       const items = [...job.items]
@@ -59,6 +66,12 @@ export const usePersonalExtraction = create<ExtractionState>((set, get) => ({
       const status = completed === batches.length ? 'done' : job.status === 'pausing' ? 'paused' : 'running'
       set({ job: { ...job, completed, items, status } })
       if (status !== 'running') return
+    }
+  },
+  selectProvider(providerId) {
+    const job = get().job
+    if (job && ['ready', 'paused', 'failed'].includes(job.status)) {
+      set({ job: { ...job, providerId: providerId || undefined } })
     }
   },
   pause() {

@@ -35,8 +35,8 @@ export function ExtractPersonalButton({ visible, selected }: {
 }
 
 export function PersonalKnowledgeModal() {
-  const { cards, closeModal, invoke, bootstrap, toast } = useAppStore()
-  const { job, run, pause, dismiss, setItems } = usePersonalExtraction()
+  const { cards, closeModal, invoke, bootstrap, toast, providers, taskRoutes } = useAppStore()
+  const { job, run, pause, dismiss, setItems, selectProvider } = usePersonalExtraction()
   const [saving, setSaving] = useState(false)
   if (!job) return null
 
@@ -48,8 +48,17 @@ export function PersonalKnowledgeModal() {
   const selected = items.filter((item) => item.checked)
   const productCount = sources.filter((c) => c.tier === 'product').length
 
+  const routeId = taskRoutes.find((route) => route.taskType === 'extract')?.providerId
+  const defaultModel = providers.find((p) => p.id === routeId) || providers.find((p) => p.isDefault) || providers[0]
+  const model = job.providerId ? providers.find((p) => p.id === job.providerId) : defaultModel
   const extract = () => run(
-    (cardIds) => invoke<PersonalKnowledgeDraft[]>(IPC_CHANNELS.KB_EXTRACT_PERSONAL, { cardIds }),
+    async (cardIds) => {
+      const res = await window.zhixu.invoke<PersonalKnowledgeDraft[]>(IPC_CHANNELS.KB_EXTRACT_PERSONAL, {
+        cardIds, providerId: job.providerId
+      }).catch(() => { throw new Error('与抽取服务通信失败，请重试本批。') })
+      if (!res.ok) throw new Error(`${model?.name || '知识提炼模型'} · ${res.message}`)
+      return res.data
+    },
     cards.filter((c) => c.tier === 'personal')
   )
 
@@ -104,7 +113,23 @@ export function PersonalKnowledgeModal() {
               </button>
             )}
           </div>
-          {failed && <div className="notice amber">本批抽取失败。可从本批重试，之前的结果已保留。</div>}
+          {failed && <div className="notice amber stack gap4" role="alert">
+            <strong>第 {completed + 1} 批抽取失败 · {batches[completed].length} 张</strong>
+            <span>{job.error}</span>
+            <span>{completed ? '已完成的批次和草稿已保留，重试从本批继续。' : '尚未完成任何批次，未写入个人层。'}</span>
+          </div>}
+          {!done && <div className="row wrap gap8">
+            <label className="row gap8">
+              <span style={{ whiteSpace: 'nowrap' }}>本次抽取模型</span>
+              <select style={{ width: 'auto', maxWidth: 320 }} disabled={running || saving} value={job.providerId || ''} onChange={(e) => selectProvider(e.target.value)}>
+                <option value="">跟随设置 · {defaultModel?.name || '未配置'}</option>
+                {providers.filter((p) => p.id !== defaultModel?.id || p.id === job.providerId).map((p) =>
+                  <option key={p.id} value={p.id}>{p.name}</option>)}
+                {job.providerId && !model && <option value={job.providerId}>所选模型已不可用</option>}
+              </select>
+            </label>
+            <span className="subtle">仅将本批和后续批次的脱敏内容提交给所选模型，不修改全局设置。</span>
+          </div>}
           {done && !items.length && <div className="notice">未发现新的可复用经验，未写入个人层。</div>}
           {items.map((item) => {
             const source = sources.find((card) => card.id === item.sourceCardId)
@@ -143,7 +168,7 @@ export function PersonalKnowledgeModal() {
               )}
             </>
           ) : !done && (
-            <button className={items.length ? 'btn soft' : 'btn solid'} disabled={saving} onClick={extract}>
+            <button className={items.length ? 'btn soft' : 'btn solid'} disabled={saving || !model} onClick={extract}>
               <Sparkles size={14} /> {failed ? '重试本批' : completed ? '继续抽取' : '开始抽取'}
             </button>
           )}

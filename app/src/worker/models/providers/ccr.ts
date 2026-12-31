@@ -1,5 +1,7 @@
 import { spawn } from 'child_process'
 import os from 'os'
+import { createInterface } from 'node:readline'
+import type { Readable } from 'node:stream'
 import type { ModelProvider } from '../../../shared/types/domain'
 import {
   detectCcrConfigPort,
@@ -8,6 +10,35 @@ import {
   type DiscoveredClaudeCli
 } from '../cli-discovery'
 import type { ModelProviderAdapter, ModelRequest, ModelStreamChunk, ProviderHealthResult } from '../types'
+
+// A text-only CLI hides upstream retry statuses until after our own timeout.
+// Consume only the final result, never tool output, reasoning or intermediate messages.
+export async function readClaudeResult(stdout: Readable, maxRetries: number, signal?: AbortSignal) {
+  const lines = createInterface({ input: stdout, crlfDelay: Infinity })
+  let failures = 0
+  let lastStatus: number | undefined
+  for await (const line of lines) {
+    let event
+    try { event = JSON.parse(line) } catch { continue }
+    if (event?.type === 'system' && event.subtype === 'api_retry') {
+      const status = Number(event.error_status)
+      lastStatus = Number.isInteger(status) && status >= 400 && status < 600 ? status : undefined
+      if (lastStatus && lastStatus >= 500 && ++failures > maxRetries) {
+        throw new Error(`Claude Code HTTP ${lastStatus}`)
+      }
+    }
+    if (event?.type !== 'result') continue
+    if (event.is_error || event.subtype !== 'success') {
+      const status = event.result?.match?.(/(?:API Error:|HTTP)\s*([45]\d\d)\b/i)?.[1] || lastStatus
+      throw new Error(status ? `Claude Code HTTP ${status}` : 'Claude Code 调用失败')
+    }
+    if (typeof event.result !== 'string') throw new Error('Claude Code 未返回文本')
+    return event.result
+  }
+  if (lastStatus) throw new Error(`Claude Code HTTP ${lastStatus}`)
+  signal?.throwIfAborted()
+  throw new Error('Claude Code 未返回结果')
+}
 
 /**
  * Local CCR (Claude Code Router) & Local Claude Code CLI Adapter — Default Preferred Engine.
@@ -239,10 +270,11 @@ export class CcrProviderAdapter implements ModelProviderAdapter {
 
     const prompt = req.messages.map((m) => `[${m.role.toUpperCase()}]\n${m.content}`).join('\n\n')
     const env = getEnrichedEnv()
-    const args =
-      cli.kind === 'ccr'
-        ? ['code', '-p']
-        : ['-p', '--output-format', 'text']
+    const structured = cli.kind === 'claude' && req.maxServerRetries !== undefined
+    const args = cli.kind === 'ccr' ? ['code', '-p'] : structured
+      ? ['-p', '--output-format', 'stream-json', '--verbose', '--no-session-persistence', '--tools', '']
+      : ['-p', '--output-format', 'text']
+    req.signal?.throwIfAborted()
 
     const child = spawn(cli.binPath, args, {
       cwd: os.tmpdir(),
@@ -260,16 +292,30 @@ export class CcrProviderAdapter implements ModelProviderAdapter {
     }
     req.signal?.addEventListener('abort', onAbort, { once: true })
 
-    child.stdin.write(prompt)
-    child.stdin.end()
+    // Subscribe before reading stdout so a quick failure or signal cannot lose the close event.
+    const exit = new Promise<number | null>((resolve) => {
+      child.once('close', resolve)
+      child.once('error', () => resolve(-1))
+    })
+    child.stdin.on('error', () => onAbort())
+    child.stdin.end(prompt)
 
     let stderrBuf = ''
     child.stderr.on('data', (d) => {
-      stderrBuf += d.toString('utf8')
+      if (stderrBuf.length < 200) stderrBuf += d.toString('utf8')
     })
 
     let emitted = false
     try {
+      if (structured) {
+        const result = await readClaudeResult(child.stdout, req.maxServerRetries!, req.signal)
+        const code = await exit
+        req.signal?.throwIfAborted()
+        if (code !== 0) throw new Error('Claude Code 异常退出')
+        yield { type: 'text', delta: result }
+        yield { type: 'done' }
+        return
+      }
       for await (const chunk of child.stdout) {
         const text = chunk.toString('utf8')
         if (text) {
@@ -277,16 +323,15 @@ export class CcrProviderAdapter implements ModelProviderAdapter {
           yield { type: 'text', delta: text }
         }
       }
-      const exitCode = await new Promise<number | null>((resolve) => {
-        if (child.exitCode !== null) resolve(child.exitCode)
-        else child.once('close', (c) => resolve(c))
-      })
+      const exitCode = await exit
+      req.signal?.throwIfAborted()
       if (exitCode !== 0 && !emitted) {
         throw new Error(`本地 CLI 调用失败 (code=${exitCode}): ${stderrBuf.slice(0, 200)}`)
       }
       yield { type: 'done' }
     } finally {
       req.signal?.removeEventListener('abort', onAbort)
+      if (structured && child.exitCode === null && child.signalCode === null) onAbort()
     }
   }
 }

@@ -94,3 +94,33 @@ it('rolls back the whole batch if a source changed during review', async () => {
   await expect(service.handleRpc(IPC.KB_CONFIRM_PERSONAL, { drafts })).rejects.toThrow()
   expect(kb.listCards({ tier: 'personal' })).toHaveLength(0)
 })
+
+it('reports upstream errors without leaking the response and retries with a task-only provider', async () => {
+  const { a, kb } = setup()
+  const routes = service.repos.settings.getTaskRoutes()
+  const model = vi.spyOn(service.gateway, 'completeText')
+    .mockRejectedValueOnce(new Error('CCR 网关请求失败 (HTTP 502): PRIVATE_DATA'))
+    .mockResolvedValueOnce({ providerName: 'codex', text: '{"items":[{"index":1,"title":"联调","content":"核对字段"}]}' })
+  const extract = (providerId?: string) => service.handleRpc(IPC.KB_EXTRACT_PERSONAL, { cardIds: [a.id], providerId })
+  await expect(extract()).rejects.toThrow(/^模型上游服务暂时不可用（HTTP 502）。请稍后重试，或更换本次抽取模型。$/)
+  await expect(extract('deleted-provider')).rejects.toThrow('重新选择')
+  await expect(extract('codex')).resolves.toMatchObject([{ sourceCardId: a.id }])
+  expect(model).toHaveBeenCalledTimes(2)
+  expect(model.mock.calls[1][0]).toMatchObject({ providerIdOverride: 'codex', maxServerRetries: 2 })
+  expect(service.repos.settings.getTaskRoutes()).toEqual(routes)
+  expect(kb.listCards({ tier: 'personal' })).toHaveLength(0)
+  expect(kb.getCard(a.id)).toEqual(a)
+})
+
+it('distinguishes timeout, empty response, authentication, and rate limiting', async () => {
+  const { a } = setup()
+  vi.spyOn(service.gateway, 'completeText')
+    .mockRejectedValueOnce(new DOMException('Timeout','TimeoutError'))
+    .mockResolvedValueOnce({ providerName: 'mock', text: '' })
+    .mockRejectedValueOnce(new Error('HTTP 401'))
+    .mockRejectedValueOnce(new Error('HTTP 429'))
+  const extract = () => service.handleRpc(IPC.KB_EXTRACT_PERSONAL, { cardIds: [a.id] })
+  for (const reason of ['60 秒','未返回内容','认证失败','请求受限']) {
+    await expect(extract()).rejects.toThrow(reason)
+  }
+})
