@@ -53,8 +53,9 @@ export function PersonalKnowledgeModal() {
   const routeId = taskRoutes.find((route) => route.taskType === 'extract')?.providerId
   const defaultModel = providers.find((p) => p.id === routeId) || providers.find((p) => p.isDefault) || providers[0]
   const model = job.providerId ? providers.find((p) => p.id === job.providerId) : defaultModel
-  const testCodex = async () => {
-    if (!model || model.type !== 'codex') return
+  const supportsLiveTest = model?.type === 'codex' || model?.type === 'ccr'
+  const testModel = async () => {
+    if (!model || !supportsLiveTest) return
     setTesting(true)
     setTest(null)
     const result = await invoke<{ ok: boolean; detail: string }>(IPC_CHANNELS.MODEL_TEST_CONNECTION, { id: model.id })
@@ -138,12 +139,12 @@ export function PersonalKnowledgeModal() {
                 {job.providerId && !model && <option value={job.providerId}>所选模型已不可用</option>}
               </select>
             </label>
-            {model?.type === 'codex' && !running && <>
-              <button className="btn sm" disabled={testing || saving} onClick={testCodex}>
+            {supportsLiveTest && !running && <>
+              <button className="btn sm" disabled={testing || saving} onClick={testModel}>
                 {testing ? '检测中…' : '测试实际调用'}
               </button>
-              <span className="subtle">测试只发送固定指令，不附带卡片，可能消耗模型额度。</span>
-              {test?.id === model.id && <div role="status" className={`notice ${test.ok ? 'green' : 'amber'}`} style={{ overflowWrap: 'anywhere' }}>
+              <span className="subtle">测试仅发送固定指令并显示实际通道（不附带卡片，可能消耗少量额度）。</span>
+              {test?.id === model?.id && <div role="status" className={`notice ${test.ok ? 'green' : 'amber'}`} style={{ overflowWrap: 'anywhere' }}>
                 {test.ok ? '测试通过' : '测试未通过'} · {test.detail}
               </div>}
             </>}

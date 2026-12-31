@@ -11,6 +11,40 @@ import {
 } from '../cli-discovery'
 import type { ModelProviderAdapter, ModelRequest, ModelStreamChunk, ProviderHealthResult } from '../types'
 
+/**
+ * Builds slim non-interactive Claude Code CLI arguments that avoid loading
+ * unrelated user skills, slash commands, MCP plugins, or persisting sessions.
+ */
+export function buildClaudeArgs(structured: boolean): string[] {
+  const base = [
+    '-p',
+    '--output-format',
+    structured ? 'stream-json' : 'text',
+    ...(structured ? ['--verbose'] : []),
+    '--no-session-persistence',
+    '--tools',
+    '',
+    '--disable-slash-commands',
+    '--strict-mcp-config'
+  ]
+  return base
+}
+
+function classifyCcrTestError(err: unknown, signal: AbortSignal): string {
+  if (signal.aborted || /TimeoutError|AbortError/.test((err as Error)?.name)) {
+    return '45 秒内未收到模型响应（请求超时），请检查网络或上游服务状态'
+  }
+  const msg = err instanceof Error ? err.message : ''
+  const code = msg.match(/(?:HTTP\s*|API Error:\s*)([45]\d\d)\b/i)?.[1]
+  if (code?.startsWith('5')) return `模型上游服务暂时不可用（HTTP ${code}），请稍后重试或切换模型`
+  if (code === '429') return '模型请求受限或额度不足（HTTP 429），请稍后重试'
+  if (code === '401' || code === '403' || /API Key|not logged in|authentication/i.test(msg)) {
+    return '模型认证或登录状态异常，请检查登录状态或密钥配置'
+  }
+  if (code) return `模型拒绝请求（HTTP ${code}），请检查模型与接口配置`
+  return '实际调用未完成，请检查本地服务、登录状态与网络连接'
+}
+
 // A text-only CLI hides upstream retry statuses until after our own timeout.
 // Consume only the final result, never tool output, reasoning or intermediate messages.
 export async function readClaudeResult(stdout: Readable, maxRetries: number, signal?: AbortSignal) {
@@ -86,74 +120,94 @@ export class CcrProviderAdapter implements ModelProviderAdapter {
     }
   }
 
-  private probeCliBinary(cli: DiscoveredClaudeCli): Promise<{ ok: boolean; version: string }> {
-    return new Promise((resolve) => {
-      const child = spawn(cli.binPath, ['--version'], {
-        stdio: ['ignore', 'pipe', 'pipe'],
-        env: getEnrichedEnv(),
-        shell: process.platform === 'win32'
-      })
-      let out = ''
-      let err = ''
-      child.stdout.on('data', (d) => (out += d.toString()))
-      child.stderr.on('data', (d) => (err += d.toString()))
-      child.on('error', () => resolve({ ok: false, version: '' }))
-      child.on('close', (code) =>
-        resolve({ ok: code === 0, version: (out || err).trim().split('\n')[0] || '' })
-      )
-    })
-  }
-
   async healthCheck(): Promise<ProviderHealthResult> {
     const start = Date.now()
     const endpoint = this.getEndpoint()
+    const mode = this.getMode()
     const discoveredCli = discoverCcrOrClaudeCli(this.provider.config.cliCmd)
 
-    if (this.getMode() === 'gateway') {
+    let channelLabel = ''
+    let routeMode: 'gateway' | 'cli' = 'cli'
+
+    if (mode === 'gateway') {
       const gw = await this.probeGateway(endpoint)
       if (gw.ok) {
+        routeMode = 'gateway'
+        channelLabel = `CCR 本地网关（${endpoint}）`
+      } else if (discoveredCli) {
+        routeMode = 'cli'
+        channelLabel =
+          discoveredCli.kind === 'ccr'
+            ? `本机 CCR CLI（${discoveredCli.binPath}，CCR 网关未监听自动回退）`
+            : `本机 Claude Code CLI（${discoveredCli.binPath}，CCR 网关未监听自动回退）`
+      } else {
         return {
-          ok: true,
+          ok: false,
           latencyMs: Date.now() - start,
-          detail: `CCR 本地网关在线（HTTP ${gw.status} · ${endpoint}）`
+          detail: `未检测到运行中的 CCR 网关（${endpoint}）或本机 ccr / claude CLI。请执行 "ccr start" 或安装 Claude Code CLI。`
         }
       }
-
-      // Gateway not running: check if local ccr / claude CLI is ready as automatic fallback
-      if (discoveredCli) {
-        const cliCheck = await this.probeCliBinary(discoveredCli)
-        if (cliCheck.ok) {
-          const label = discoveredCli.kind === 'ccr' ? '本机 CCR CLI' : '本机 Claude Code CLI'
-          return {
-            ok: true,
-            latencyMs: Date.now() - start,
-            detail: `已探测到 ${label} 就绪（${discoveredCli.binPath} · ${cliCheck.version}）；CCR 网关未监听时将自动走本地 CLI 调用`
-          }
+    } else {
+      if (!discoveredCli) {
+        return {
+          ok: false,
+          latencyMs: Date.now() - start,
+          detail: '未在本机 PATH 或常见目录检测到 ccr / claude CLI'
         }
       }
+      routeMode = 'cli'
+      channelLabel =
+        discoveredCli.kind === 'ccr'
+          ? `本机 CCR CLI（${discoveredCli.binPath}）`
+          : `本机 Claude Code CLI（${discoveredCli.binPath}）`
+    }
 
+    // Run a lightweight live call to verify actual upstream model reachability (catches HTTP 502/401/429)
+    const signal = AbortSignal.timeout(45_000)
+    const req: ModelRequest = {
+      taskType: 'extract',
+      jsonMode: true,
+      maxServerRetries: 1,
+      maxTokens: 64,
+      signal,
+      messages: [
+        {
+          role: 'user',
+          content: '模型连接测试。不要使用工具或访问文件，仅返回 JSON 对象 {"ok":true}。'
+        }
+      ]
+    }
+    try {
+      let out = ''
+      const iter =
+        routeMode === 'gateway'
+          ? this.streamViaGateway(req, endpoint)
+          : this.streamViaCli(req, discoveredCli!)
+      for await (const chunk of iter) {
+        if (chunk.type === 'text') out += chunk.delta || ''
+      }
+      const match = out.match(/\{[\s\S]*\}/)
+      let ok = false
+      if (match) {
+        try {
+          ok = (JSON.parse(match[0]) as { ok?: unknown })?.ok === true
+        } catch {
+          ok = false
+        }
+      }
+      return {
+        ok,
+        latencyMs: Date.now() - start,
+        detail: ok
+          ? `实际调用通过 · 通道：${channelLabel}`
+          : `通道 ${channelLabel} 已返回响应，但未收到预期测试 JSON`
+      }
+    } catch (err) {
       return {
         ok: false,
         latencyMs: Date.now() - start,
-        detail: `未检测到运行中的 CCR 网关（${endpoint}）或本机 claude/ccr CLI。请执行 "ccr start" 或安装 Claude Code CLI。`
+        detail: `通道：${channelLabel} · ${classifyCcrTestError(err, signal)}`
       }
-    }
-
-    // Explicit CLI mode
-    if (!discoveredCli) {
-      return {
-        ok: false,
-        latencyMs: Date.now() - start,
-        detail: '未在本机 PATH 或常见目录检测到 ccr / claude CLI'
-      }
-    }
-    const cliCheck = await this.probeCliBinary(discoveredCli)
-    return {
-      ok: cliCheck.ok,
-      latencyMs: Date.now() - start,
-      detail: cliCheck.ok
-        ? `本地 CLI 就绪（${discoveredCli.binPath} · ${cliCheck.version}）`
-        : `本地 CLI 检测失败（${discoveredCli.binPath}）`
     }
   }
 
@@ -271,9 +325,7 @@ export class CcrProviderAdapter implements ModelProviderAdapter {
     const prompt = req.messages.map((m) => `[${m.role.toUpperCase()}]\n${m.content}`).join('\n\n')
     const env = getEnrichedEnv()
     const structured = cli.kind === 'claude' && req.maxServerRetries !== undefined
-    const args = cli.kind === 'ccr' ? ['code', '-p'] : structured
-      ? ['-p', '--output-format', 'stream-json', '--verbose', '--no-session-persistence', '--tools', '']
-      : ['-p', '--output-format', 'text']
+    const args = cli.kind === 'ccr' ? ['code', '-p'] : buildClaudeArgs(structured)
     req.signal?.throwIfAborted()
 
     const child = spawn(cli.binPath, args, {

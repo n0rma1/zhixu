@@ -3106,8 +3106,8 @@
                     <label class="field"><span>Model ID</span><input class="inp sm" value="${p.config.model || ''}" data-prov-cfg="${p.id}:model" /></label>
                   `}
                   <div class="between" style="padding-top:4px;">
-                    <span class="ct-sub">${p.type === 'codex' ? '仅发送固定测试指令，不附带卡片，可能消耗模型额度。' : p.maskEnabled ? '已开云端脱敏' : '本机直连'}</span>
-                    <button class="btn-ghost btn-xs" data-test-prov="${p.id}">⟳ ${p.type === 'codex' ? '测试实际调用' : '测试连通性'}</button>
+                    <span class="ct-sub">${(p.type === 'codex' || p.type === 'ccr') ? '发送固定指令并反馈实际通道，不附带卡片，可能消耗少量额度。' : p.maskEnabled ? '已开云端脱敏' : '本机直连'}</span>
+                    <button class="btn-ghost btn-xs" data-test-prov="${p.id}">⟳ ${(p.type === 'codex' || p.type === 'ccr') ? '测试实际调用' : '测试连通性'}</button>
                   </div>
                 </div>
               `).join('')}
@@ -3335,7 +3335,8 @@
         if (p) p.config[key] = el.value;
       }));
       $$('[data-test-prov]').forEach(b => b.addEventListener('click', () => {
-        if (STATE.providers.find(p => p.id === b.dataset.testProv)?.type === 'codex') return demoCodexCall(b);
+        const prov = STATE.providers.find(p => p.id === b.dataset.testProv);
+        if (prov?.type === 'codex' || prov?.type === 'ccr') return demoLiveModelCall(b, prov.type);
         showToast('✓ 连通正常（延迟 38ms）');
       }));
       $$('[data-task-route]').forEach(s => s.addEventListener('change', () => {
@@ -4159,14 +4160,16 @@
     }
 
     // 18. 按项目与产品分批 AI 抽取个人知识弹窗（支持收起至右下角任务队列并恢复草稿）
-    function demoCodexCall(button) {
+    function demoLiveModelCall(button, providerType) {
       button.disabled = true;
       button.textContent = '检测中…';
       setTimeout(() => {
         button.disabled = false;
         button.textContent = '测试实际调用';
         const result = $('#peProbeResult');
-        const message = '模拟测试通过 · 已收到预期 JSON · 实际路径 /usr/local/bin/codex';
+        const message = providerType === 'ccr'
+          ? '实际调用通过 · 通道：本机 Claude Code CLI（/usr/local/bin/claude，已禁用无关 skills/MCP）'
+          : '模拟测试通过 · 已收到预期 JSON · 实际路径 /usr/local/bin/codex';
         if (result && button.id === 'peProbe') result.textContent = message;
         else showToast(message);
       }, 800);
@@ -4216,7 +4219,7 @@
           ${!done ? `<div class="row wrap"><label>本次抽取模型 <select id="peModel" class="sel sm" ${running?'disabled':''}>
             ${STATE.providers.map(p=>`<option value="${p.id}" ${p.id===job.providerId?'selected':''}>${p.id===STATE.taskRoutes.extract?'跟随设置 · ':''}${libEscape(p.name)}</option>`).join('')}
             </select></label><span class="ct-sub">仅对本批和后续批次生效，不修改全局设置。</span>
-            ${!running && STATE.providers.find(p=>p.id===job.providerId)?.type === 'codex' ? '<button class="btn-ghost btn-xs" id="peProbe">测试实际调用</button><span class="ct-sub">仅发送固定测试指令，不附带卡片，可能消耗模型额度。</span><span id="peProbeResult" role="status"></span>' : ''}
+            ${!running && ['codex', 'ccr'].includes(STATE.providers.find(p=>p.id===job.providerId)?.type) ? '<button class="btn-ghost btn-xs" id="peProbe">测试实际调用</button><span class="ct-sub">仅发送固定测试指令并显示实际通道（不附带卡片，可能消耗少量额度）。</span><span id="peProbeResult" role="status"></span>' : ''}
             ${!running ? '<button id="peFail" class="btn-ghost btn-xs">演示上游故障</button>' : ''}</div>` : ''}
           <div class="stack" style="gap:8px;max-height:42vh;overflow-y:auto;">
             ${job.items.map(it => {
@@ -4248,7 +4251,7 @@
         `);
 
         $('#peModel')?.addEventListener('change', e => { job.providerId = e.target.value; draw(); });
-        $('#peProbe')?.addEventListener('click', e => demoCodexCall(e.currentTarget));
+        $('#peProbe')?.addEventListener('click', e => demoLiveModelCall(e.currentTarget, STATE.providers.find(p => p.id === job.providerId)?.type));
         $('#peFail')?.addEventListener('click', () => {
           job.failedProvider = STATE.providers.find(p=>p.id===job.providerId)?.name;
           job.status = 'failed'; draw(); renderJobWidget();
