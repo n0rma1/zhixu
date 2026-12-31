@@ -17,6 +17,7 @@ import { IPC_CHANNELS } from '@shared/ipc/channels'
 import type { KnowledgeCardType, KnowledgeTier } from '@shared/types/domain'
 import { ConflictHistory } from '../components/ConflictHistory'
 import { ConflictActions } from '../components/ConflictActions'
+import { ExtractPersonalButton } from '../components/PersonalKnowledge'
 import { KeyDocsPanel } from '../components/KeyDocsPanel'
 import { useAppStore } from '../stores/appStore'
 import { SettingsPage } from './SettingsPage'
@@ -601,6 +602,7 @@ export const KbPage: React.FC = () => {
                 </span>
               </div>
               <div className="row wrap gap6">
+                <ExtractPersonalButton visible={filteredCards} selected={selectedCardIds} />
                 <button
                   className="btn solid xs"
                   disabled={selectedCardIds.size === 0}
@@ -707,7 +709,7 @@ export const KbPage: React.FC = () => {
                     >
                       <Edit3 size={12} /> 编辑
                     </button>
-                    {c.tier === 'project' && (
+                    {c.tier !== 'personal' && (
                       <button
                         className="btn purple xs"
                         onClick={() => setModal({ type: 'promote', cardId: c.id })}
@@ -861,7 +863,7 @@ export const KbPage: React.FC = () => {
               <strong>已沉淀知识类别：</strong>
               {personalProfile && personalProfile.domains.length > 0
                 ? personalProfile.domains.join(' · ')
-                : '暂无沉淀，扫描个人目录或将项目卡片脱敏晋升后自动汇总'}
+                : '暂无沉淀，扫描个人目录或从产品、项目卡片抽取个人知识后自动汇总'}
             </div>
             {personalProfile && personalProfile.benchmarks.length > 0 && (
               <div className="tbl-wrap">

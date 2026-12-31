@@ -52,6 +52,7 @@ import { parseSampleToTemplateDraft } from './generation/template-parser'
 import { previewConflictMerge } from './ingestion/conflict-merge'
 import { parseLocalFile } from './ingestion/parsers'
 import { buildDocumentRichPreview } from './ingestion/parsers/preview'
+import { confirmPersonalKnowledge, extractPersonalKnowledge } from './ingestion/personal-knowledge'
 import { buildPromotePreview, confirmPromoteCard } from './ingestion/promote'
 import { curateSelectedFiles, previewDirectoryScan, syncDataSource } from './ingestion/scanner'
 import { SourceWatcherManager } from './ingestion/watcher'
@@ -468,6 +469,10 @@ export class ZhixuCoreService {
         }
         return cf
       }
+      case IPC_CHANNELS.KB_EXTRACT_PERSONAL:
+        return extractPersonalKnowledge(this.repos, this.gateway, p.cardIds)
+      case IPC_CHANNELS.KB_CONFIRM_PERSONAL:
+        return this.dbCtx.db.transaction(() => confirmPersonalKnowledge(this.repos, p.drafts))()
       case IPC_CHANNELS.KB_PREVIEW_PROMOTE:
         return buildPromotePreview(this.repos, String(p.cardId))
       case IPC_CHANNELS.KB_CONFIRM_PROMOTE:

@@ -44,6 +44,7 @@ export type ModalState =
   | { type: 'newProject' }
   | { type: 'folderScan'; projectId?: string }
   | { type: 'curateSource'; sourceId: string }
+  | { type: 'extractPersonal'; cardIds: string[] }
   | { type: 'promote'; cardId: string }
   | { type: 'confirmCard'; cardId: string }
   | { type: 'batchConfirmCards'; cardIds: string[] }
@@ -126,6 +127,7 @@ function describeChannelAction(channel: string): string | null {
       return '批量清理驳回提炼队列'
     case IPC_CHANNELS.KB_RESOLVE_CONFLICT:
       return '裁决知识版本冲突'
+    case IPC_CHANNELS.KB_CONFIRM_PERSONAL:
     case IPC_CHANNELS.KB_CONFIRM_PROMOTE:
       return '脱敏沉淀卡片至个人通用层'
     case IPC_CHANNELS.GENERATION_START_STREAM:

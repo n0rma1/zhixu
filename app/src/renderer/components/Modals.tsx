@@ -17,6 +17,7 @@ import type {
 } from '@shared/types/domain'
 import { useAppStore } from '../stores/appStore'
 import { KnowledgeModals } from './KnowledgeModals'
+import { PersonalKnowledgeModal } from './PersonalKnowledge'
 import { OnboardingModal } from './OnboardingModal'
 import { TemplateModals } from './TemplateModals'
 import { WizardModal } from './WizardModal'
@@ -43,6 +44,7 @@ export const ModalsRoot: React.FC = () => {
   if (modal.type === 'addProvider') return <AddProviderModal />
   if (modal.type === 'newProject') return <NewProjectModal />
   if (modal.type === 'folderScan') return <FolderScanModal />
+  if (modal.type === 'extractPersonal') return <PersonalKnowledgeModal cardIds={modal.cardIds} />
   if (modal.type === 'promote') return <PromoteModal />
   if (modal.type === 'export') return <ExportDeliverableModal />
   if (modal.type === 'planTask') return <PlanTaskModal />
@@ -709,11 +711,12 @@ const PromoteModal: React.FC = () => {
   if (modal.type !== 'promote' || !preview) return null
 
   const confirm = async () => {
-    await invoke(IPC_CHANNELS.KB_CONFIRM_PROMOTE, {
+    const result = await invoke(IPC_CHANNELS.KB_CONFIRM_PROMOTE, {
       sourceCardId: preview.sourceCard.id,
       title,
       content
     })
+    if (!result) return
     await bootstrap()
     closeModal()
     toast('已通过脱敏复核，成功沉淀至「个人通用层」跨项目复用')
@@ -731,7 +734,7 @@ const PromoteModal: React.FC = () => {
         <div className="m-body stack">
           <div className="notice blue">
             系统已自动扫描并标注客户名、人名、联系方式与金额等敏感实体（共命中 {preview.entities.length}{' '}
-            处），请复核修改后确认入库；原项目层卡片保持不变。
+            处），请复核修改后确认入库；来源卡片保持不变。
           </div>
           {preview.entities.length > 0 && (
             <div className="row wrap gap8">
@@ -743,8 +746,8 @@ const PromoteModal: React.FC = () => {
             </div>
           )}
           <div className="grid2">
-            <div className="card card-pad stack gap6" style={{ background: '#fafafa' }}>
-              <span className="subtle">原项目客户层卡片（仅当前项目可见）</span>
+            <div className="card card-pad stack gap6" style={{ background: 'var(--surface-2)' }}>
+              <span className="subtle">{preview.sourceCard.tier === 'product' ? '产品标准层原卡片' : '项目客户层原卡片'}</span>
               <strong>{preview.sourceCard.title}</strong>
               <p style={{ lineHeight: 1.65 }}>{preview.sourceCard.content}</p>
             </div>
@@ -767,7 +770,7 @@ const PromoteModal: React.FC = () => {
           <button className="btn" onClick={closeModal}>
             取消
           </button>
-          <button className="btn solid" onClick={confirm}>
+          <button className="btn solid" disabled={!title.trim() || !content.trim()} onClick={confirm}>
             <Check size={14} /> 确认无敏感信息并入个人通用层
           </button>
         </div>

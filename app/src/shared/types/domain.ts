@@ -224,6 +224,13 @@ export interface PromoteEntityMatch {
   type: 'client' | 'person' | 'phone_email' | 'amount' | 'url_ip' | 'custom'
 }
 
+export interface PersonalKnowledgeDraft {
+  sourceCardId: string
+  sourceUpdatedAt: string
+  title: string
+  content: string
+}
+
 export interface PromotePreview {
   sourceCard: KnowledgeCard
   entities: PromoteEntityMatch[]

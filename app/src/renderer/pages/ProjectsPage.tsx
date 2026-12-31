@@ -15,6 +15,7 @@ import { PLAYBOOKS, STATUS_LABELS, TIER_LABELS } from '@shared/constants/playboo
 import { IPC_CHANNELS } from '@shared/ipc/channels'
 import type { KnowledgeTier, Project } from '@shared/types/domain'
 import heroMountain from '../assets/hero_mountain.png'
+import { ExtractPersonalButton } from '../components/PersonalKnowledge'
 import { KeyDocsPanel } from '../components/KeyDocsPanel'
 import { useAppStore } from '../stores/appStore'
 
@@ -395,6 +396,7 @@ export const ProjectDetailPage: React.FC = () => {
             )}
           </div>
           <div className="row wrap gap6">
+            <ExtractPersonalButton visible={pCards} selected={selectedCardIds} />
             {selectedCardIds.size > 0 && (
               <>
                 <button

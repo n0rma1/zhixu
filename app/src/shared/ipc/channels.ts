@@ -63,6 +63,8 @@ export const IPC_CHANNELS = {
   KB_LIST_CONFLICTS: 'kb:listConflicts',
   KB_PREVIEW_CONFLICT_MERGE: 'kb:previewConflictMerge',
   KB_RESOLVE_CONFLICT: 'kb:resolveConflict',
+  KB_EXTRACT_PERSONAL: 'kb:extractPersonal',
+  KB_CONFIRM_PERSONAL: 'kb:confirmPersonal',
   KB_PREVIEW_PROMOTE: 'kb:previewPromote',
   KB_CONFIRM_PROMOTE: 'kb:confirmPromote',
   KB_GET_PERSONAL_PROFILE: 'kb:getPersonalProfile',
