@@ -220,6 +220,9 @@ export const SettingsPage: React.FC<{ embedded?: boolean }> = ({ embedded = fals
                   </div>
                 )}
 
+                {p.type === 'codex' && <span className="subtle">
+                  测试将调用模型发送一条固定测试指令，不附带知识卡片，可能消耗模型额度。
+                </span>}
                 <div className="between">
                   <span className="subtle">
                     {p.maskEnabled
@@ -231,10 +234,10 @@ export const SettingsPage: React.FC<{ embedded?: boolean }> = ({ embedded = fals
                   </span>
                   <button
                     className="btn sm"
-                    disabled={testingId === p.id}
+                    disabled={!!testingId}
                     onClick={() => testProvider(p.id)}
                   >
-                    <RefreshCw size={12} /> {testingId === p.id ? '检测中…' : '测试连通性'}
+                    <RefreshCw size={12} /> {testingId === p.id ? '检测中…' : p.type === 'codex' ? '测试实际调用' : '测试连通性'}
                   </button>
                 </div>
                 {testResults[p.id] && (

@@ -3,6 +3,7 @@ import { eligibleSource, extractionScope, EXTRACTION_BATCH_SIZE } from '../../sh
 import type { PersonalKnowledgeDraft } from '../../shared/types/domain'
 import type { Repositories } from '../db/seed'
 import { safeJsonParse } from '../db/utils'
+import { CodexCliError } from '../models/providers/codex'
 import type { ModelGateway } from '../models/gateway'
 import { confirmPromoteCard, maskPersonalKnowledge } from './promote'
 
@@ -17,7 +18,11 @@ function sourceCard(repos: Repositories, id: string) {
 }
 
 // Never surface provider response bodies, stderr, customer data or credentials in the dialog.
-function extractionError(error: unknown, timedOut: boolean): Error {
+function extractionError(error: unknown, signal: AbortSignal, timeoutMs: number): Error {
+  if (signal.aborted || /TimeoutError|AbortError/.test((error as Error)?.name)) {
+    return new Error(`模型在 ${timeoutMs / 1000} 秒内未完成抽取，请稍后重试或更换本次抽取模型。`)
+  }
+  if (error instanceof CodexCliError) return error
   const message = error instanceof Error ? error.message : ''
   const code = message.match(/(?:HTTP\s*|API Error:\s*)([45]\d\d)\b/i)?.[1]
   if (code?.startsWith('5')) return new Error(`模型上游服务暂时不可用（HTTP ${code}）。请稍后重试，或更换本次抽取模型。`)
@@ -26,9 +31,6 @@ function extractionError(error: unknown, timedOut: boolean): Error {
     return new Error('模型认证失败，请检查登录状态、密钥或访问权限。')
   }
   if (code) return new Error(`模型拒绝请求（HTTP ${code}），请检查模型与接口设置。`)
-  if (timedOut || /TimeoutError|AbortError/.test((error as Error)?.name)) {
-    return new Error('模型在 60 秒内未完成抽取，请稍后重试或更换本次抽取模型。')
-  }
   if (/未检测到|未找到|未配置|未启动|找不到/.test(message)) return new Error('未找到可用模型，请检查模型配置及本地服务是否启动。')
   return new Error('模型调用失败，请检查服务连接和登录状态，或更换本次抽取模型。')
 }
@@ -48,7 +50,12 @@ export async function extractPersonalKnowledge(
   if (providerId !== undefined && (typeof providerId !== 'string' || !providerId || !repos.settings.getProvider(providerId))) {
     throw new Error('所选模型已不可用，请重新选择本次抽取模型。')
   }
-  const signal = AbortSignal.timeout(60_000)
+  const provider = gateway.resolveProviderForTask('extract', providerId)
+  const configured = provider.config.timeoutMs
+  const timeoutMs = provider.type === 'codex'
+    ? (configured && Number.isSafeInteger(configured) && configured > 0 ? Math.min(configured, 2_147_483_647) : 180_000)
+    : 60_000
+  const signal = AbortSignal.timeout(timeoutMs)
   const result = await gateway.completeText({
     providerIdOverride: providerId,
     maxServerRetries: 2,
@@ -66,8 +73,8 @@ export async function extractPersonalKnowledge(
       },
       { role: 'user', content: JSON.stringify(sources) }
     ]
-  }).catch((error) => { throw extractionError(error, signal.aborted) })
-  if (signal.aborted) throw extractionError(signal.reason, true)
+  }).catch((error) => { throw extractionError(error, signal, timeoutMs) })
+  if (signal.aborted) throw extractionError(signal.reason, signal, timeoutMs)
   if (!result.text.trim()) throw new Error('模型未返回内容，请重试或更换本次抽取模型。')
   const item = fields.extend({ index: z.number().int().min(1).max(cards.length) })
   const parsed = z.object({ items: z.array(item).max(cards.length) }).safeParse(

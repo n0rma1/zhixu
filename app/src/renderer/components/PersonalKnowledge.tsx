@@ -38,6 +38,8 @@ export function PersonalKnowledgeModal() {
   const { cards, closeModal, invoke, bootstrap, toast, providers, taskRoutes } = useAppStore()
   const { job, run, pause, dismiss, setItems, selectProvider } = usePersonalExtraction()
   const [saving, setSaving] = useState(false)
+  const [testing, setTesting] = useState(false)
+  const [test, setTest] = useState<{ id: string; ok: boolean; detail: string } | null>(null)
   if (!job) return null
 
   const { sources, items, completed, batches, status } = job
@@ -51,6 +53,14 @@ export function PersonalKnowledgeModal() {
   const routeId = taskRoutes.find((route) => route.taskType === 'extract')?.providerId
   const defaultModel = providers.find((p) => p.id === routeId) || providers.find((p) => p.isDefault) || providers[0]
   const model = job.providerId ? providers.find((p) => p.id === job.providerId) : defaultModel
+  const testCodex = async () => {
+    if (!model || model.type !== 'codex') return
+    setTesting(true)
+    setTest(null)
+    const result = await invoke<{ ok: boolean; detail: string }>(IPC_CHANNELS.MODEL_TEST_CONNECTION, { id: model.id })
+    if (result) setTest({ id: model.id, ok: result.ok, detail: result.detail })
+    setTesting(false)
+  }
   const extract = () => run(
     async (cardIds) => {
       const res = await window.zhixu.invoke<PersonalKnowledgeDraft[]>(IPC_CHANNELS.KB_EXTRACT_PERSONAL, {
@@ -121,13 +131,22 @@ export function PersonalKnowledgeModal() {
           {!done && <div className="row wrap gap8">
             <label className="row gap8">
               <span style={{ whiteSpace: 'nowrap' }}>本次抽取模型</span>
-              <select style={{ width: 'auto', maxWidth: 320 }} disabled={running || saving} value={job.providerId || ''} onChange={(e) => selectProvider(e.target.value)}>
+              <select style={{ width: 'auto', maxWidth: 320 }} disabled={running || saving || testing} value={job.providerId || ''} onChange={(e) => { setTest(null); selectProvider(e.target.value) }}>
                 <option value="">跟随设置 · {defaultModel?.name || '未配置'}</option>
                 {providers.filter((p) => p.id !== defaultModel?.id || p.id === job.providerId).map((p) =>
                   <option key={p.id} value={p.id}>{p.name}</option>)}
                 {job.providerId && !model && <option value={job.providerId}>所选模型已不可用</option>}
               </select>
             </label>
+            {model?.type === 'codex' && !running && <>
+              <button className="btn sm" disabled={testing || saving} onClick={testCodex}>
+                {testing ? '检测中…' : '测试实际调用'}
+              </button>
+              <span className="subtle">测试只发送固定指令，不附带卡片，可能消耗模型额度。</span>
+              {test?.id === model.id && <div role="status" className={`notice ${test.ok ? 'green' : 'amber'}`} style={{ overflowWrap: 'anywhere' }}>
+                {test.ok ? '测试通过' : '测试未通过'} · {test.detail}
+              </div>}
+            </>}
             <span className="subtle">仅将本批和后续批次的脱敏内容提交给所选模型，不修改全局设置。</span>
           </div>}
           {done && !items.length && <div className="notice">未发现新的可复用经验，未写入个人层。</div>}
@@ -168,7 +187,7 @@ export function PersonalKnowledgeModal() {
               )}
             </>
           ) : !done && (
-            <button className={items.length ? 'btn soft' : 'btn solid'} disabled={saving || !model} onClick={extract}>
+            <button className={items.length ? 'btn soft' : 'btn solid'} disabled={saving || testing || !model} onClick={extract}>
               <Sparkles size={14} /> {failed ? '重试本批' : completed ? '继续抽取' : '开始抽取'}
             </button>
           )}

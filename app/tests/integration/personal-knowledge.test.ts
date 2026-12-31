@@ -124,3 +124,13 @@ it('distinguishes timeout, empty response, authentication, and rate limiting', a
     await expect(extract()).rejects.toThrow(reason)
   }
 })
+
+it('uses the Codex timeout for either a task override or the configured extraction route', async () => {
+  const { a } = setup()
+  vi.spyOn(service.gateway, 'completeText').mockRejectedValue(new DOMException('Timeout', 'TimeoutError'))
+  const extract = (providerId?: string) => service.handleRpc(IPC.KB_EXTRACT_PERSONAL, { cardIds: [a.id], providerId })
+  await expect(extract('codex')).rejects.toThrow('180 秒')
+  service.repos.settings.setTaskRoute('extract', 'codex')
+  await expect(extract()).rejects.toThrow('180 秒')
+  await expect(extract('ccr')).rejects.toThrow('60 秒')
+})
