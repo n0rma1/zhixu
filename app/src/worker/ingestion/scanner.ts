@@ -12,6 +12,7 @@ import type {
 } from '../../shared/types/domain'
 import type { Repositories } from '../db/seed'
 import type { ModelGateway } from '../models/gateway'
+import { conflictEvidence } from './conflict-detection'
 import { classifyFileCategory, parseLocalFile, type ParsedChunk } from './parsers'
 
 const MAX_FILE_BYTES = 50 * 1024 * 1024 // 50 MB safety cap
@@ -314,29 +315,6 @@ function distillHighSignalCards(
   return results.slice(0, maxCards)
 }
 
-function detectHeuristicConflict(
-  oldText: string,
-  newText: string,
-  oldTitle: string,
-  newTitle: string
-): boolean {
-  const norm = (s: string) => s.toLowerCase().replace(/\s+/g, '')
-  if (norm(oldText) === norm(newText)) return false
-
-  const titleOverlap =
-    oldTitle.slice(0, 6) === newTitle.slice(0, 6) ||
-    oldTitle.includes(newTitle.slice(0, 4)) ||
-    newTitle.includes(oldTitle.slice(0, 4))
-
-  const hasContradictionCue =
-    (/仅|禁止|不支持|取消|改为|新增|替换|冲突|不再/.test(newText) &&
-      oldText.length > 15 &&
-      newText.length > 15) &&
-    titleOverlap
-
-  return hasContradictionCue && oldText !== newText
-}
-
 async function extractAndSaveCardsForFile(
   repos: Repositories,
   gateway: ModelGateway | null,
@@ -420,13 +398,16 @@ async function extractAndSaveCardsForFile(
       productId: source.productId,
       limit: 3
     })
-    const sameScopeOld = candidates.find(
-      (c) =>
-        c.card.tier === source.tier &&
-        c.card.projectId === source.projectId &&
-        c.card.rawFileId !== fileMeta.id &&
-        detectHeuristicConflict(c.card.content, item.content, c.card.title, item.title)
-    )
+    let sameScopeOld
+    for (const { card } of candidates) {
+      if (card.tier !== source.tier || card.projectId !== source.projectId ||
+          card.productId !== source.productId || card.rawFileId === fileMeta.id) continue
+      const evidence = conflictEvidence(card.content, item.content)
+      if (evidence) {
+        sameScopeOld = { card, evidence }
+        break
+      }
+    }
 
     // Auto-induct directly into active knowledge without manual per-card review;
     // ONLY pause for human decision when a genuine version/rule conflict is detected.
@@ -454,7 +435,7 @@ async function extractAndSaveCardsForFile(
         businessObject: item.title.slice(0, 32),
         oldCardId: sameScopeOld.card.id,
         newCardId: created.id,
-        aiAdvice: `新整理文档「${fileMeta.relPath}」与已有活跃卡片「${sameScopeOld.card.title}」存在口径差异，请人工介入裁决。`
+        aiAdvice: sameScopeOld.evidence
       })
       detectedConflicts++
     }

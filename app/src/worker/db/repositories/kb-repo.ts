@@ -848,7 +848,13 @@ export class KnowledgeRepository {
     return r ? this.mapConflict(r) : null
   }
 
-  listConflicts(status: ConflictStatus | 'all' = 'open'): ConflictRecord[] {
+  listConflicts(status: ConflictStatus | 'all' | 'resolved' = 'open'): ConflictRecord[] {
+    if (status === 'resolved') {
+      const history = this.db.prepare(
+        "SELECT * FROM conflict_records WHERE status <> 'open' ORDER BY resolved_at DESC"
+      ).all() as Array<Record<string, unknown>>
+      return history.map((r) => this.mapConflict(r))
+    }
     const sql =
       status === 'all'
         ? 'SELECT * FROM conflict_records ORDER BY created_at DESC'

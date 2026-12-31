@@ -15,6 +15,7 @@ import {
 import { TIER_LABELS } from '@shared/constants/playbooks'
 import { IPC_CHANNELS } from '@shared/ipc/channels'
 import type { KnowledgeCardType, KnowledgeTier } from '@shared/types/domain'
+import { ConflictHistory } from '../components/ConflictHistory'
 import { ConflictActions } from '../components/ConflictActions'
 import { KeyDocsPanel } from '../components/KeyDocsPanel'
 import { useAppStore } from '../stores/appStore'
@@ -772,7 +773,7 @@ export const KbPage: React.FC = () => {
                     </div>
                   </div>
                   <div className="notice amber">
-                    <strong>AI 裁决建议：</strong>
+                    <strong>提请核对的原因：</strong>
                     {cf.aiAdvice}
                   </div>
                   <ConflictActions key={cf.oldCardId} id={cf.id} />
@@ -785,6 +786,8 @@ export const KbPage: React.FC = () => {
               )}
             </div>
           </div>
+
+          <ConflictHistory />
 
           {/* Quiet 1-click cleanup ONLY if legacy pre-upgrade pending_review items still exist */}
           {legacyQueue.length > 0 && (

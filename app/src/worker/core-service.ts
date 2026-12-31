@@ -450,7 +450,7 @@ export class ZhixuCoreService {
           )
         }
       case IPC_CHANNELS.KB_LIST_CONFLICTS:
-        return this.repos.kb.listConflicts('open')
+        return this.repos.kb.listConflicts(p.status === 'resolved' ? 'resolved' : 'open')
       case IPC_CHANNELS.KB_PREVIEW_CONFLICT_MERGE:
         return previewConflictMerge(this.repos, this.gateway, String(p.id))
       case IPC_CHANNELS.KB_RESOLVE_CONFLICT: {

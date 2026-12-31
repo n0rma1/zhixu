@@ -52,6 +52,8 @@ it('keeps the original untouched, rejects the candidate and blocks double resolu
   expect(kb.getCard(old.id)).toEqual(old)
   expect(kb.getCard(candidate.id)?.status).toBe('rejected')
   expect(kb.listConflicts()).toHaveLength(0)
+  const history = await service.handleRpc(IPC.KB_LIST_CONFLICTS, { status: 'resolved' })
+  expect(history).toMatchObject([{ id, status: 'resolved_keep_old', oldCard: old }])
   expect(kb.listQueue()).toHaveLength(0)
   expect(() => kb.resolveConflict(id, 'replace')).toThrow()
 })
