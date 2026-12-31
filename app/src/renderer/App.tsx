@@ -29,6 +29,7 @@ export const App: React.FC = () => {
     todos,
     providers,
     activePage,
+    activeProjectId,
     aiCanvas,
     modal,
     toasts,
@@ -132,7 +133,7 @@ export const App: React.FC = () => {
       case 'projects':
         return <ProjectsPage />
       case 'project':
-        return <ProjectDetailPage />
+        return <ProjectDetailPage key={activeProjectId} />
       case 'plan':
         return <PlanPage />
       case 'deliverables':

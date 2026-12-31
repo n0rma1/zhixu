@@ -243,8 +243,13 @@ export class KnowledgeRepository {
       conds.push(`rf.doc_role = 'key'`)
     }
     if (filter?.projectId) {
-      conds.push('ds.project_id = ?')
-      params.push(filter.projectId)
+      conds.push(`(
+        (ds.tier = 'project' AND ds.project_id = ?)
+        OR (ds.tier = 'product' AND ds.product_id = (
+          SELECT product_id FROM projects WHERE id = ? AND line = '产品'
+        ))
+      )`)
+      params.push(filter.projectId, filter.projectId)
     }
     if (filter?.sourceId) {
       conds.push('rf.source_id = ?')

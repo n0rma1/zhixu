@@ -13,6 +13,7 @@ import {
 } from 'lucide-react'
 import { PLAYBOOKS, STATUS_LABELS, TIER_LABELS } from '@shared/constants/playbooks'
 import { IPC_CHANNELS } from '@shared/ipc/channels'
+import { isLinkedSource, isWorkspaceCard } from '@shared/project-knowledge'
 import type { KnowledgeTier, Project } from '@shared/types/domain'
 import heroMountain from '../assets/hero_mountain.png'
 import { ExtractPersonalButton } from '../components/PersonalKnowledge'
@@ -63,8 +64,8 @@ export const ProjectsPage: React.FC = () => {
       <div className="grid3">
         {projects.map((p) => {
           const docs = deliverables.filter((d) => d.projectId === p.id)
-          const pCards = cards.filter((c) => c.projectId === p.id)
-          const pSrcs = sources.filter((s) => s.projectId === p.id)
+          const pCards = cards.filter((c) => isWorkspaceCard(p, c))
+          const pSrcs = sources.filter((s) => isLinkedSource(p, s))
           return (
             <div key={p.id} className="card card-pad stack">
               <div className="between">
@@ -86,7 +87,7 @@ export const ProjectsPage: React.FC = () => {
               </div>
               <div className="row wrap gap6">
                 <span className="pill">{docs.length} 份交付物</span>
-                <span className="pill cyan">{pCards.length} 张项目卡片</span>
+                <span className="pill cyan">{pCards.length} 张知识卡片</span>
                 <span className="pill green">{pSrcs.length} 个挂载目录</span>
               </div>
               <div className="between" style={{ paddingTop: 10, borderTop: '1px solid var(--border)' }}>
@@ -139,8 +140,10 @@ export const ProjectDetailPage: React.FC = () => {
 
   const pb = PLAYBOOKS[p.line] || PLAYBOOKS['交付实施']
   const docs = deliverables.filter((d) => d.projectId === p.id)
-  const srcs = sources.filter((s) => s.projectId === p.id || (s.tier === 'product' && s.productId === p.productId))
-  const pCards = cards.filter((c) => c.projectId === p.id)
+  const srcs = sources.filter((s) => isLinkedSource(p, s))
+  const pCards = cards.filter((c) => isWorkspaceCard(p, c))
+  const productSpace = p.line === '产品' && !!p.productId
+  const productCardCount = pCards.filter((c) => c.tier === 'product').length
   const pendingCount = pCards.filter((c) => c.cardType === '待确认项').length
 
   const batchArchive = async () => {
@@ -150,14 +153,14 @@ export const ProjectDetailPage: React.FC = () => {
     if (res) {
       setSelectedCardIds(new Set())
       await bootstrap()
-      toast(`已批量归档 ${res.archived} 张项目卡片`)
+      toast(`已批量归档 ${res.archived} 张知识卡片`)
     }
   }
 
   const batchToTodo = async () => {
     const ids = Array.from(selectedCardIds)
     if (ids.length === 0) return
-    const res = await invoke<{ created: number }>(IPC_CHANNELS.KB_BATCH_CARDS_TO_TODO, { ids })
+    const res = await invoke<{ created: number }>(IPC_CHANNELS.KB_BATCH_CARDS_TO_TODO, { ids, projectId: p.id })
     if (res) {
       setSelectedCardIds(new Set())
       await bootstrap()
@@ -177,7 +180,7 @@ export const ProjectDetailPage: React.FC = () => {
   }
 
   const convertCardToTodo = async (id: string) => {
-    const todo = await invoke(IPC_CHANNELS.KB_CARD_TO_TODO, { id })
+    const todo = await invoke(IPC_CHANNELS.KB_CARD_TO_TODO, { id, projectId: p.id })
     if (todo) {
       await bootstrap()
       toast('已转为项目待办')
@@ -359,13 +362,24 @@ export const ProjectDetailPage: React.FC = () => {
       </div>
 
       <div style={{ marginBottom: 14 }}>
-        <KeyDocsPanel projectId={p.id} title="本项目已定位关键文档（蓝图 / 需求 / 设计 / 计划）" />
+        <KeyDocsPanel
+          projectId={p.id}
+          title={productSpace ? '产品空间关键文档' : '本项目已定位关键文档（蓝图 / 需求 / 设计 / 计划）'}
+        />
       </div>
 
       <div className="card">
         <div className="card-head wrap">
           <div className="row wrap gap8">
-            <h3>本项目专属知识卡片（{pCards.length} 张 · 默认强隔离仅本项目可见）</h3>
+            {productSpace ? (
+              <>
+                <h3>产品空间知识卡片（{pCards.length} 张）</h3>
+                <span className="pill cyan">产品标准层 {productCardCount}</span>
+                <span className="pill blue">项目专属 {pCards.length - productCardCount}</span>
+              </>
+            ) : (
+              <h3>本项目专属知识卡片（{pCards.length} 张 · 默认强隔离仅本项目可见）</h3>
+            )}
             {pCards.length > 0 && (
               <>
                 <button
@@ -455,7 +469,14 @@ export const ProjectDetailPage: React.FC = () => {
                   />
                   <span className={`pill ${isPendingConfirm ? 'amber' : 'blue'}`}>{c.cardType}</span>
                   <div className="col flex1 gap4">
-                    <strong>{c.title}</strong>
+                    <div className="row wrap gap6">
+                      {productSpace && (
+                        <span className={`pill ${tierColor(c.tier)}`}>
+                          {c.tier === 'product' ? '产品标准层' : '项目专属'}
+                        </span>
+                      )}
+                      <strong>{c.title}</strong>
+                    </div>
                     <span className="muted" style={{ fontSize: 12.5, whiteSpace: 'pre-wrap' }}>
                       {c.content}
                     </span>
@@ -497,7 +518,10 @@ export const ProjectDetailPage: React.FC = () => {
               )
             })
           ) : (
-            <div className="card-pad subtle">当前项目暂无卡片，请指定本地目录自动扫描提取。</div>
+            <div className="card-pad subtle">
+              {productSpace ? '本空间及关联产品暂无生效卡片。' : '当前项目暂无专属卡片。'}
+              请在关联目录中选择「整理提炼」。
+            </div>
           )}
         </div>
       </div>

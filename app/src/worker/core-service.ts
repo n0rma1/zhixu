@@ -1,5 +1,6 @@
 import fs from 'fs'
 import path from 'path'
+import { isWorkspaceCard } from '../shared/project-knowledge'
 import { IPC_CHANNELS, IPC_EVENTS } from '../shared/ipc/channels'
 import {
   ConflictResolutionSchema,
@@ -353,8 +354,9 @@ export class ZhixuCoreService {
       case IPC_CHANNELS.KB_CARD_TO_TODO: {
         const card = this.repos.kb.getCard(String(p.id))
         if (!card) throw new Error('知识卡片不存在')
+        const project = typeof p.projectId === 'string' ? this.repos.projects.getProject(p.projectId) : null
         return this.repos.plan.createTodo({
-          projectId: card.projectId,
+          projectId: project && isWorkspaceCard(project, card) ? project.id : card.projectId,
           title: `确认知识项：${card.title}`,
           dueDate:
             typeof p.dueDate === 'string' && p.dueDate
@@ -414,12 +416,13 @@ export class ZhixuCoreService {
           typeof p.dueDate === 'string' && p.dueDate
             ? p.dueDate
             : new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10)
+        const project = typeof p.projectId === 'string' ? this.repos.projects.getProject(p.projectId) : null
         let created = 0
         for (const id of ids) {
           const card = this.repos.kb.getCard(String(id))
           if (!card) continue
           this.repos.plan.createTodo({
-            projectId: card.projectId,
+            projectId: project && isWorkspaceCard(project, card) ? project.id : card.projectId,
             title: `确认知识项：${card.title}`,
             dueDate,
             sourceType: 'qa',

@@ -33,19 +33,20 @@ export const KeyDocsPanel: React.FC<{ projectId?: string; title?: string }> = ({
   const [search, setSearch] = useState('')
   const [extractingId, setExtractingId] = useState<string | null>(null)
 
-  const loadKeyDocs = async () => {
+  const [refresh, setRefresh] = useState(0)
+  useEffect(() => {
+    let cancelled = false
     setLoading(true)
-    const list = await invoke<CatalogedFile[]>(IPC_CHANNELS.SOURCE_LIST_KEY_DOCS, {
+    invoke<CatalogedFile[]>(IPC_CHANNELS.SOURCE_LIST_KEY_DOCS, {
       projectId: projectId || undefined,
       includeReference
+    }).then((list) => {
+      if (cancelled) return
+      setDocs(list || [])
+      setLoading(false)
     })
-    setDocs(list || [])
-    setLoading(false)
-  }
-
-  useEffect(() => {
-    loadKeyDocs()
-  }, [projectId, includeReference, sources.length])
+    return () => { cancelled = true }
+  }, [projectId, includeReference, sources, refresh, invoke])
 
   const categories = useMemo(() => {
     const counts = new Map<string, number>()
@@ -137,7 +138,7 @@ export const KeyDocsPanel: React.FC<{ projectId?: string; title?: string }> = ({
             placeholder="搜索蓝图、设计文档名…"
             style={{ width: 190, padding: '4px 8px', fontSize: 12 }}
           />
-          <button className="btn ghost xs" onClick={loadKeyDocs} title="刷新关键文档列表">
+          <button className="btn ghost xs" onClick={() => setRefresh((n) => n + 1)} title="刷新关键文档列表">
             <RefreshCw size={12} />
           </button>
         </div>
@@ -166,7 +167,8 @@ export const KeyDocsPanel: React.FC<{ projectId?: string; title?: string }> = ({
           <div className="card-pad subtle">正在加载已定位的关键文档…</div>
         ) : filtered.length === 0 ? (
           <div className="card-pad subtle">
-            当前暂无定位到的关键文档。挂载本地目录并完成编目后，蓝图、需求、详细设计、计划等核心文档会自动归类呈现在此。
+            {docs.length ? '没有符合当前筛选条件的文档，请调整分类或搜索词。' :
+              '当前暂无定位到的关键文档。挂载本地目录并完成编目后，蓝图、需求、详细设计、计划等核心文档会自动归类呈现在此。'}
           </div>
         ) : (
           filtered.map((doc) => {
@@ -193,6 +195,7 @@ export const KeyDocsPanel: React.FC<{ projectId?: string; title?: string }> = ({
                     <span className="mono ellipsis" style={{ maxWidth: 460 }}>
                       {doc.relPath}
                     </span>
+                    {projectId && !doc.projectId && <span className="pill cyan">产品标准层</span>}
                     {doc.sourceName && <span>· 目录：{doc.sourceName}</span>}
                   </div>
                 </div>
