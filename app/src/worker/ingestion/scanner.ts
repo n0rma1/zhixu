@@ -6,13 +6,15 @@ import { ExtractedCardsSchema } from '../../shared/schemas'
 import type {
   DataSource,
   FileDocRole,
+  ExtractionReport,
   KnowledgeCardType,
   PreviewScanResult,
   SourceStats
 } from '../../shared/types/domain'
 import type { Repositories } from '../db/seed'
 import type { ModelGateway } from '../models/gateway'
-import { conflictEvidence } from './conflict-detection'
+import { compareKnowledge } from '../../shared/knowledge-comparison'
+import { productBoundary } from '../db/project-boundary'
 import { classifyFileCategory, parseLocalFile, type ParsedChunk } from './parsers'
 
 const MAX_FILE_BYTES = 50 * 1024 * 1024 // 50 MB safety cap
@@ -39,18 +41,14 @@ export interface SyncReport {
   noiseFilesCount: number
   createdCards: number
   detectedConflicts: number
+  duplicateCards: number
+  skippedProjectFiles: number
+  decisions: ExtractionReport['decisions']
   durationMs: number
 }
 
-export interface CurateReport {
+export interface CurateReport extends ExtractionReport {
   sourceId: string
-  processedFiles: number
-  createdCards: number
-  detectedConflicts: number
-  usedLlmFiles: number
-  skippedLowSignal: number
-  providerName?: string
-  lastLlmError?: string
 }
 
 function buildIgnoreFilter(excludeRules: string): ReturnType<typeof ignore> {
@@ -319,17 +317,29 @@ async function extractAndSaveCardsForFile(
   repos: Repositories,
   gateway: ModelGateway | null,
   source: DataSource,
-  fileMeta: { id: string; relPath: string },
+  fileMeta: { id: string; relPath: string; sha256: string },
   chunks: ParsedChunk[],
   useLlm: boolean
 ): Promise<{
   createdCards: number
   detectedConflicts: number
+  decisions: ExtractionReport['decisions']
   usedLlm: boolean
   providerName?: string
   llmError?: string
 }> {
-  let extracted = distillHighSignalCards(fileMeta.relPath, chunks, 2)
+  const decisions: ExtractionReport['decisions'] = []
+  const reuse = (matches: ReturnType<typeof repos.kb.fileMatches>) => {
+    for (const match of matches) {
+      repos.kb.linkCardSource(match.id, fileMeta.id, fileMeta.sha256, match.anchor)
+      decisions.push({ kind: 'duplicate', file: fileMeta.relPath, title: match.title,
+        reason: '文件内容相同，复用已有提炼记录 · ' + match.path })
+    }
+    return { createdCards: 0, detectedConflicts: 0, decisions, usedLlm: false }
+  }
+  const matches = repos.kb.fileMatches(source, fileMeta.sha256)
+  if (matches.length) return repos.kb.saveExtraction(fileMeta.id, fileMeta.sha256, () => reuse(matches))
+  let extracted: Array<ReturnType<typeof distillHighSignalCards>[number] & { applicableCondition?: string | null }> = distillHighSignalCards(fileMeta.relPath, chunks, 2)
   let usedLlm = false
   let providerName: string | undefined
   let llmError: string | undefined
@@ -354,6 +364,7 @@ async function extractAndSaveCardsForFile(
 - cardType: 优先使用 "业务规则"|"关键决策"|"功能能力"|"接口与数据"|"案例经验"|"术语与口径"|"项目状态"
 - title: 精炼中文标题（不超过36字）
 - content: 结构化要点结论（120-380字，清晰保留边界、条件与例外）
+- applicableCondition: 仅按原文填写适用对象、地区或版本，未限定时填 null。不要把数值阈值写作适用范围。
 - originAnchor: 原文锚点
 - confidence: 0-100 整数
 若该文档不含可沉淀知识，输出空数组 []。`
@@ -383,66 +394,47 @@ async function extractAndSaveCardsForFile(
     }
   }
 
-  repos.kb.deletePendingCardsForRawFile(fileMeta.id)
-
-  let createdCards = 0
-  let detectedConflicts = 0
-
-  for (const item of extracted) {
-    const originLabel = `${path.basename(fileMeta.relPath)}${item.originAnchor ? ` · ${item.originAnchor}` : ''}`
-
-    const candidates = repos.kb.searchCardsScoped({
-      query: item.title,
-      scope: source.tier,
-      projectId: source.projectId,
-      productId: source.productId,
-      limit: 3
-    })
-    let sameScopeOld
-    for (const { card } of candidates) {
-      if (card.tier !== source.tier || card.projectId !== source.projectId ||
-          card.productId !== source.productId || card.rawFileId === fileMeta.id) continue
-      const evidence = conflictEvidence(card.content, item.content)
-      if (evidence) {
-        sameScopeOld = { card, evidence }
-        break
+  return repos.kb.saveExtraction(fileMeta.id, fileMeta.sha256, () => {
+    // The model may have been running while another batch finished or a project was mounted.
+    const file = repos.kb.getCatalogedFileById(fileMeta.id)
+    if (file?.projectReference) throw new Error('该文件已归属项目，请刷新产品目录')
+    const current = repos.kb.fileMatches(source, fileMeta.sha256)
+    if (current.length) return reuse(current)
+    const pool = repos.kb.extractionCandidates(source)
+    let createdCards = 0
+    let detectedConflicts = 0
+    for (const item of extracted) {
+      const applicableCondition = item.applicableCondition || null
+      const match = compareKnowledge(pool, { content: item.content, applicableCondition })
+      if (match.kind === 'duplicate') {
+        repos.kb.linkCardSource(match.card.id, fileMeta.id, fileMeta.sha256, item.originAnchor)
+        decisions.push({ kind: 'duplicate', file: fileMeta.relPath, title: item.title,
+          reason: `正文与适用条件相同，已关联「${match.card.title}」 · ${match.card.originLabel}` })
+        continue
       }
-    }
-
-    // Auto-induct directly into active knowledge without manual per-card review;
-    // ONLY pause for human decision when a genuine version/rule conflict is detected.
-    const created = repos.kb.createCard({
-      tier: source.tier,
-      projectId: source.projectId,
-      productId: source.productId,
-      rawFileId: fileMeta.id,
-      cardType: item.cardType,
-      status: sameScopeOld ? 'pending_review' : 'active',
-      title: item.title,
-      content: item.content,
-      originLabel,
-      originAnchor: item.originAnchor,
-      versionLabel: sameScopeOld ? '冲突待裁决' : 'AI 自动归纳',
-      confidence: item.confidence
-    })
-    createdCards++
-
-    if (sameScopeOld) {
-      repos.kb.createConflict({
-        tier: source.tier,
-        projectId: source.projectId,
-        productId: source.productId,
-        businessObject: item.title.slice(0, 32),
-        oldCardId: sameScopeOld.card.id,
-        newCardId: created.id,
-        aiAdvice: sameScopeOld.evidence
+      const conflict = match.kind === 'conflict'
+      const created = repos.kb.createCard({
+        tier: source.tier, projectId: source.projectId, productId: source.productId, rawFileId: fileMeta.id,
+        cardType: item.cardType, status: conflict ? 'pending_review' : 'active',
+        title: item.title, content: item.content, applicableCondition,
+        originLabel: path.basename(fileMeta.relPath) + (item.originAnchor ? ' · ' + item.originAnchor : ''),
+        originAnchor: item.originAnchor, versionLabel: conflict ? '冲突待裁决' : 'AI 自动归纳',
+        confidence: item.confidence
       })
-      detectedConflicts++
+      repos.kb.linkCardSource(created.id, fileMeta.id, fileMeta.sha256, item.originAnchor)
+      pool.push(created)
+      if (match.kind === 'conflict') {
+        repos.kb.createConflict({
+          tier: source.tier, projectId: source.projectId, productId: source.productId,
+          businessObject: item.title.slice(0, 32), oldCardId: match.card.id,
+          newCardId: created.id, aiAdvice: match.evidence
+        })
+        decisions.push({ kind: 'conflict', file: fileMeta.relPath, title: item.title, reason: match.evidence })
+        detectedConflicts++
+      } else createdCards++
     }
-  }
-
-  repos.kb.markRawFileCurated(fileMeta.id, true)
-  return { createdCards, detectedConflicts, usedLlm, providerName, llmError }
+    return { createdCards, detectedConflicts, decisions, usedLlm, providerName, llmError }
+  })
 }
 
 /**
@@ -480,6 +472,9 @@ export async function syncDataSource(
   let failedFiles = 0
   let createdCards = 0
   let detectedConflicts = 0
+  let skippedProjectFiles = 0
+  const decisions: ExtractionReport['decisions'] = []
+  const projectRef = productBoundary(repos.kb.listSources())
   let keyFilesCount = 0
   let referenceFilesCount = 0
   let noiseFilesCount = 0
@@ -491,6 +486,16 @@ export async function syncDataSource(
     opts?.onProgress?.(idx + 1, entries.length, entry.relPath)
 
     const prev = existingByRel.get(entry.relPath)
+
+    if (projectRef(source.id, entry.absPath, entry.relPath)) {
+      skippedProjectFiles++
+      if (!prev || prev.isRemoved || prev.mtimeMs !== entry.mtimeMs || prev.fileSize !== entry.fileSize) {
+        // Record only catalog metadata. Do not parse project files inside a product scan.
+        repos.kb.upsertRawFile({ ...entry, sourceId: source.id, sha256: '', parseStatus: 'skipped',
+          docRole: 'reference', docReason: '项目资料仅供引用，不提取为产品知识', curated: false })
+      }
+      continue
+    }
 
     // Fast path: unchanged mtime + size + parserVersion
     if (
@@ -573,12 +578,13 @@ export async function syncDataSource(
           repos,
           gateway,
           source,
-          { id: rawFileId, relPath: entry.relPath },
+          { id: rawFileId, relPath: entry.relPath, sha256 },
           parsed.chunks,
           Boolean(opts?.useLlm)
         )
         createdCards += res.createdCards
         detectedConflicts += res.detectedConflicts
+        decisions.push(...res.decisions)
       }
     } catch (err) {
       failedFiles++
@@ -611,7 +617,7 @@ export async function syncDataSource(
   }
 
   stats.total = entries.length
-  stats.cardsCount = repos.kb.listCatalogedFiles(source.id).reduce((s, f) => s + f.cardCount, 0)
+  stats.cardsCount = repos.kb.countSourceCards(source.id)
   repos.kb.updateSourceSyncState(source.id, 'synced', stats)
 
   return {
@@ -626,6 +632,9 @@ export async function syncDataSource(
     noiseFilesCount,
     createdCards,
     detectedConflicts,
+    decisions,
+    duplicateCards: decisions.filter(d => d.kind === 'duplicate').length,
+    skippedProjectFiles,
     durationMs: Date.now() - startedAt
   }
 }
@@ -649,6 +658,9 @@ export async function curateSelectedFiles(
 
   let createdCards = 0
   let detectedConflicts = 0
+  let skippedProjectFiles = 0
+  const decisions: ExtractionReport['decisions'] = []
+  const projectRef = productBoundary(repos.kb.listSources())
   let usedLlmFiles = 0
   let skippedLowSignal = 0
   let providerName: string | undefined
@@ -657,6 +669,10 @@ export async function curateSelectedFiles(
   for (let i = 0; i < targets.length; i++) {
     const f = targets[i]
     opts?.onProgress?.(i + 1, targets.length, f.relPath)
+    if (projectRef(source.id, f.absPath, f.relPath)) {
+      skippedProjectFiles++
+      continue
+    }
     let chunks = repos.kb.getFileChunks(f.id)
     if (chunks.length === 0 && fs.existsSync(f.absPath)) {
       try {
@@ -677,7 +693,7 @@ export async function curateSelectedFiles(
       repos,
       gateway,
       source,
-      { id: f.id, relPath: f.relPath },
+      { id: f.id, relPath: f.relPath, sha256: f.sha256 },
       chunks,
       opts?.useLlm !== false
     )
@@ -686,12 +702,13 @@ export async function curateSelectedFiles(
     if (res.usedLlm) usedLlmFiles++
     if (res.providerName) providerName = res.providerName
     if (res.llmError) lastLlmError = res.llmError
-    if (res.createdCards === 0) skippedLowSignal++
+    decisions.push(...res.decisions)
+    if (!res.createdCards && !res.decisions.length) skippedLowSignal++
   }
 
   const nextStats: SourceStats = {
     ...source.stats,
-    cardsCount: repos.kb.listCatalogedFiles(source.id).reduce((s, f) => s + f.cardCount, 0)
+    cardsCount: repos.kb.countSourceCards(source.id)
   }
   repos.kb.updateSourceSyncState(source.id, 'synced', nextStats)
 
@@ -700,6 +717,9 @@ export async function curateSelectedFiles(
     processedFiles: targets.length,
     createdCards,
     detectedConflicts,
+    decisions,
+    duplicateCards: decisions.filter(d => d.kind === 'duplicate').length,
+    skippedProjectFiles,
     usedLlmFiles,
     skippedLowSignal,
     providerName,

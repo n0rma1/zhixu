@@ -98,7 +98,7 @@ const WizardModalInner: React.FC<{
       cards.filter(
         (c) =>
           c.tier === 'personal' ||
-          (c.tier === 'product' && (!proj?.productId || c.productId === proj.productId)) ||
+          (!c.projectReference && c.tier === 'product' && (!proj?.productId || c.productId === proj.productId)) ||
           (c.tier === 'project' && c.projectId === projectId)
       ),
     [cards, projectId, proj?.productId]

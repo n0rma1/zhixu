@@ -1,3 +1,4 @@
+import { productBoundary } from '../project-boundary'
 import type Database from 'better-sqlite3'
 import type {
   CatalogedFile,
@@ -40,6 +41,14 @@ export interface ScopedSearchOptions {
   cardType?: KnowledgeCardType | null
   limit?: number
 }
+
+const fileCardIds = `
+  SELECT s.card_id FROM knowledge_card_sources s WHERE s.raw_file_id=rf.id AND s.file_hash=rf.sha256
+  UNION SELECT k.id FROM knowledge_cards k WHERE k.raw_file_id=rf.id AND NOT EXISTS
+    (SELECT 1 FROM knowledge_card_sources sc WHERE sc.card_id=k.id AND sc.raw_file_id=rf.id)
+`
+const cardCountSql = `(SELECT COUNT(*) FROM knowledge_cards kc WHERE kc.id IN (${fileCardIds})
+  AND kc.status IN ('active','pending_review'))`
 
 export class KnowledgeRepository {
   constructor(private db: Database.Database) {}
@@ -137,18 +146,18 @@ export class KnowledgeRepository {
     const tx = this.db.transaction(() => {
       const cardIds = this.db
         .prepare(
-          `SELECT kc.id FROM knowledge_cards kc
+          `SELECT kc.id,kc.raw_file_id FROM knowledge_cards kc
            INNER JOIN raw_files rf ON kc.raw_file_id = rf.id
            WHERE rf.source_id = ? AND kc.status = 'active'`
         )
-        .all(id) as Array<{ id: string }>
+        .all(id) as Array<{ id: string; raw_file_id: string }>
 
       const upd = this.db.prepare(
         `UPDATE knowledge_cards SET status = 'source_removed', updated_at = ? WHERE id = ?`
       )
       const ts = nowIso()
       for (const c of cardIds) {
-        upd.run(ts, c.id)
+        if (!this.retainOtherSource(c.id, c.raw_file_id, id)) upd.run(ts, c.id)
       }
       this.db.prepare('DELETE FROM data_sources WHERE id = ?').run(id)
     })
@@ -196,13 +205,44 @@ export class KnowledgeRepository {
     }))
   }
 
+  private catalogEntries(rows: Record<string, unknown>[]) {
+    const match = productBoundary(this.listSources())
+    return rows.map(row => {
+      const f = this.mapCatalogedRow(row)
+      const projectReference = match(f.sourceId, f.absPath, f.relPath)
+      return projectReference ? { ...f, projectReference } : f
+    })
+  }
+
+  referenceFiles() {
+    const match = productBoundary(this.listSources())
+    const refs = new Map<string, NonNullable<CatalogedFile['projectReference']>>()
+    const files = this.db.prepare(`SELECT DISTINCT r.id,r.source_id,r.abs_path,r.rel_path FROM raw_files r
+      JOIN knowledge_cards k ON k.raw_file_id=r.id WHERE k.tier='product' AND k.status IN ('active','pending_review')`)
+      .all() as {id:string; source_id:string; abs_path:string; rel_path:string}[]
+    for (const f of files) {
+      const ref = match(f.source_id, f.abs_path, f.rel_path)
+      if (ref) refs.set(f.id, ref)
+    }
+    return refs
+  }
+
+  countSourceCards(sourceId: string) {
+    const match = productBoundary(this.listSources())
+    const rows = this.db.prepare(`SELECT rf.abs_path,rf.rel_path,k.id FROM raw_files rf
+      JOIN knowledge_cards k ON k.id IN (${fileCardIds})
+      WHERE rf.source_id=? AND rf.is_removed=0 AND k.status IN ('active','pending_review')`)
+      .all(sourceId) as { id: string; abs_path: string; rel_path: string }[]
+    return new Set(rows.filter(r => !match(sourceId, r.abs_path, r.rel_path)).map(r => r.id)).size
+  }
+
   listCatalogedFiles(sourceId: string): CatalogedFile[] {
     const rows = this.db
       .prepare(
         `SELECT rf.*,
                 ds.name AS source_name,
                 ds.project_id AS source_project_id,
-                (SELECT COUNT(*) FROM knowledge_cards kc WHERE kc.raw_file_id = rf.id AND kc.status IN ('active','pending_review')) AS card_count
+                ${cardCountSql} AS card_count
          FROM raw_files rf
          JOIN data_sources ds ON ds.id = rf.source_id
          WHERE rf.source_id = ? AND rf.is_removed = 0
@@ -212,7 +252,7 @@ export class KnowledgeRepository {
            rf.rel_path ASC`
       )
       .all(sourceId) as Array<Record<string, unknown>>
-    return rows.map((r) => this.mapCatalogedRow(r))
+    return this.catalogEntries(rows)
   }
 
   getCatalogedFileById(rawFileId: string): CatalogedFile | null {
@@ -221,13 +261,13 @@ export class KnowledgeRepository {
         `SELECT rf.*,
                 ds.name AS source_name,
                 ds.project_id AS source_project_id,
-                (SELECT COUNT(*) FROM knowledge_cards kc WHERE kc.raw_file_id = rf.id AND kc.status IN ('active','pending_review')) AS card_count
+                ${cardCountSql} AS card_count
          FROM raw_files rf
          JOIN data_sources ds ON ds.id = rf.source_id
          WHERE rf.id = ?`
       )
       .get(rawFileId) as Record<string, unknown> | undefined
-    return row ? this.mapCatalogedRow(row) : null
+    return row ? this.catalogEntries([row])[0] : null
   }
 
   listKeyDocuments(filter?: {
@@ -260,7 +300,7 @@ export class KnowledgeRepository {
         `SELECT rf.*,
                 ds.name AS source_name,
                 ds.project_id AS source_project_id,
-                (SELECT COUNT(*) FROM knowledge_cards kc WHERE kc.raw_file_id = rf.id AND kc.status IN ('active','pending_review')) AS card_count
+                ${cardCountSql} AS card_count
          FROM raw_files rf
          JOIN data_sources ds ON ds.id = rf.source_id
          WHERE ${conds.join(' AND ')}
@@ -270,7 +310,7 @@ export class KnowledgeRepository {
            rf.rel_path ASC`
       )
       .all(...params) as Array<Record<string, unknown>>
-    return rows.map((r) => this.mapCatalogedRow(r))
+    return this.catalogEntries(rows).filter(f => !f.projectReference)
   }
 
   getFileChunksWithMeta(
@@ -340,8 +380,8 @@ export class KnowledgeRepository {
     curated?: boolean
   }): string {
     const existing = this.db
-      .prepare('SELECT id, curated FROM raw_files WHERE source_id = ? AND rel_path = ?')
-      .get(input.sourceId, input.relPath) as { id: string; curated: number } | undefined
+      .prepare('SELECT id, curated, sha256 FROM raw_files WHERE source_id = ? AND rel_path = ?')
+      .get(input.sourceId, input.relPath) as { id: string; curated: number; sha256: string } | undefined
 
     const id = existing?.id || input.id || genId('rf')
     const ts = nowIso()
@@ -367,7 +407,7 @@ export class KnowledgeRepository {
           input.docRole ?? 'reference',
           input.importanceScore ?? 50,
           input.docReason ?? '',
-          input.curated !== undefined ? (input.curated ? 1 : 0) : existing.curated,
+          input.curated !== undefined ? (input.curated ? 1 : 0) : existing.sha256 === input.sha256 ? existing.curated : 0,
           ts,
           id
         )
@@ -404,6 +444,8 @@ export class KnowledgeRepository {
   markRawFileRemoved(rawFileId: string): void {
     const ts = nowIso()
     const tx = this.db.transaction(() => {
+      const cards = this.db.prepare("SELECT id FROM knowledge_cards WHERE raw_file_id=? AND status='active'").all(rawFileId) as { id:string }[]
+      for (const c of cards) this.retainOtherSource(c.id, rawFileId)
       this.db.prepare('UPDATE raw_files SET is_removed = 1 WHERE id = ?').run(rawFileId)
       this.db
         .prepare(
@@ -416,21 +458,62 @@ export class KnowledgeRepository {
     tx()
   }
 
-  deletePendingCardsForRawFile(rawFileId: string): number {
-    const rows = this.db
-      .prepare(`SELECT id FROM knowledge_cards WHERE raw_file_id = ? AND status = 'pending_review'`)
-      .all(rawFileId) as Array<{ id: string }>
-    if (rows.length === 0) return 0
-    const tx = this.db.transaction(() => {
-      const delFts = this.db.prepare('DELETE FROM knowledge_cards_fts WHERE card_id = ?')
-      const delCard = this.db.prepare('DELETE FROM knowledge_cards WHERE id = ?')
-      for (const r of rows) {
-        delFts.run(r.id)
-        delCard.run(r.id)
+  private retainOtherSource(cardId: string, fileId: string, removingSource?: string) {
+    const alternate = this.db.prepare(`SELECT r.id,r.rel_path,s.anchor FROM knowledge_card_sources s
+      JOIN raw_files r ON r.id=s.raw_file_id AND r.sha256=s.file_hash
+      WHERE s.card_id=? AND r.id<>? AND r.is_removed=0 AND r.source_id<>? LIMIT 1`)
+      .get(cardId, fileId, removingSource || '') as {id:string; rel_path:string; anchor:string} | undefined
+    if (!alternate) return false
+    const label = alternate.rel_path.split(/[\\/]/).pop() + (alternate.anchor ? ' · ' + alternate.anchor : '')
+    this.db.prepare('UPDATE knowledge_cards SET raw_file_id=?,origin_anchor=?,origin_label=? WHERE id=?')
+      .run(alternate.id, alternate.anchor, label, cardId)
+    const card = this.getCard(cardId)!
+    this.upsertFts(cardId, card.title, card.content, label)
+    return true
+  }
+
+  extractionCandidates(scope: Pick<DataSource, 'tier' | 'productId' | 'projectId'>) {
+    const rows = this.db.prepare(`SELECT k.* FROM knowledge_cards k
+      WHERE k.tier=? AND k.project_id IS ? AND k.product_id IS ?
+      AND (k.status='active' OR (k.status='pending_review' AND EXISTS
+        (SELECT 1 FROM conflict_records cf WHERE cf.new_card_id=k.id AND cf.status='open')))
+      ORDER BY k.status, k.updated_at DESC`).all(scope.tier, scope.projectId, scope.productId)
+    const refs = scope.tier === 'product' ? this.referenceFiles() : null
+    return (rows as Record<string, unknown>[]).map((r) => this.mapCard(r)).filter(c => !refs?.has(c.rawFileId || ''))
+  }
+
+  fileMatches(scope: DataSource, hash: string) {
+    if (!hash) return []
+    // Choose one matching document, not the union of all legacy copies.
+    const rows = this.db.prepare(`SELECT k.id,k.title,k.raw_file_id AS primaryId,s.raw_file_id AS fileId,s.anchor,r.rel_path AS path
+      FROM knowledge_card_sources s JOIN raw_files r ON r.id=s.raw_file_id AND r.sha256=s.file_hash
+      JOIN knowledge_cards k ON k.id=s.card_id
+      WHERE s.file_hash=? AND r.is_removed=0 AND r.curated=1
+        AND k.tier=? AND k.project_id IS ? AND k.product_id IS ?
+        AND (k.status='active' OR EXISTS (SELECT 1 FROM conflict_records cf
+          WHERE cf.new_card_id=k.id AND cf.status IN ('open','resolved_keep_old','resolved_todo','resolved_merge')))
+      ORDER BY r.id`).all(hash, scope.tier, scope.projectId, scope.productId) as
+        { id: string; title: string; primaryId: string; fileId: string; path: string; anchor: string }[]
+    const refs = scope.tier === 'product' ? this.referenceFiles() : null
+    const usable = rows.filter(r => !refs?.has(r.fileId) && !refs?.has(r.primaryId))
+    return usable.filter(r => r.fileId === usable[0].fileId)
+  }
+
+  linkCardSource(cardId: string, fileId: string, hash: string, anchor: string) {
+    this.db.prepare(`INSERT INTO knowledge_card_sources(card_id,raw_file_id,file_hash,anchor) VALUES (?,?,?,?)
+      ON CONFLICT(card_id,raw_file_id) DO UPDATE SET file_hash=excluded.file_hash,anchor=excluded.anchor`)
+      .run(cardId, fileId, hash, anchor)
+  }
+
+  saveExtraction<T>(fileId: string, hash: string, write: () => T) {
+    return this.db.transaction(() => {
+      if (!this.db.prepare('SELECT 1 FROM raw_files WHERE id=? AND sha256=? AND is_removed=0').get(fileId, hash)) {
+        throw new Error('提炼期间文件发生变化，请刷新目录后重试')
       }
-    })
-    tx()
-    return rows.length
+      const result = write()
+      this.markRawFileCurated(fileId)
+      return result
+    })()
   }
 
   replaceFileChunks(
@@ -514,7 +597,15 @@ export class KnowledgeRepository {
     const row = this.db.prepare('SELECT * FROM knowledge_cards WHERE id = ?').get(id) as
       | Record<string, unknown>
       | undefined
-    return row ? this.mapCard(row) : null
+    if (!row) return null
+    const card = this.mapCard(row)
+    if (card.tier === 'product' && card.rawFileId) {
+      const f = this.db.prepare('SELECT source_id,abs_path,rel_path FROM raw_files WHERE id=?')
+        .get(card.rawFileId) as { source_id: string; abs_path: string; rel_path: string } | undefined
+      const ref = f && productBoundary(this.listSources())(f.source_id, f.abs_path, f.rel_path)
+      if (ref) return { ...card, projectReference: ref }
+    }
+    return card
   }
 
   updateCard(
@@ -614,7 +705,12 @@ export class KnowledgeRepository {
 
     const sql = `SELECT * FROM knowledge_cards WHERE ${clauses.join(' AND ')} ORDER BY updated_at DESC`
     const rows = this.db.prepare(sql).all(...params) as Array<Record<string, unknown>>
-    return rows.map((r) => this.mapCard(r))
+    const refs = this.referenceFiles()
+    return rows.map(r => {
+      const card = this.mapCard(r)
+      const ref = refs.get(card.rawFileId || '')
+      return ref ? { ...card, projectReference: ref } : card
+    })
   }
 
   /**
@@ -630,6 +726,8 @@ export class KnowledgeRepository {
     projectId?: string | null
     productId?: string | null
   }): KnowledgeCard[] {
+    const refs = this.referenceFiles()
+    const eligible = (rows: Record<string, unknown>[]) => rows.map(r => this.mapCard(r)).filter(c => !refs.has(c.rawFileId || ''))
     if (opts.scope === 'personal') {
       const rows = this.db
         .prepare(
@@ -638,7 +736,7 @@ export class KnowledgeRepository {
            ORDER BY used_count DESC, updated_at DESC`
         )
         .all() as Array<Record<string, unknown>>
-      return rows.map((r) => this.mapCard(r))
+      return eligible(rows)
     }
 
     if (opts.scope === 'product') {
@@ -650,7 +748,7 @@ export class KnowledgeRepository {
            ORDER BY used_count DESC, updated_at DESC`
         )
         .all(opts.productId ?? null, opts.productId ?? null) as Array<Record<string, unknown>>
-      return rows.map((r) => this.mapCard(r))
+      return eligible(rows)
     }
 
     if (opts.scope === 'project') {
@@ -673,7 +771,7 @@ export class KnowledgeRepository {
         .all(opts.productId ?? null, opts.productId ?? null, opts.projectId) as Array<
         Record<string, unknown>
       >
-      return rows.map((r) => this.mapCard(r))
+      return eligible(rows)
     }
 
     const rows = this.db
@@ -681,7 +779,7 @@ export class KnowledgeRepository {
         `SELECT * FROM knowledge_cards WHERE status = 'active' ORDER BY used_count DESC, updated_at DESC`
       )
       .all() as Array<Record<string, unknown>>
-    return rows.map((r) => this.mapCard(r))
+    return eligible(rows)
   }
 
   /**
@@ -721,7 +819,8 @@ export class KnowledgeRepository {
       params.push(opts.cardType)
     }
 
-    params.push(limit * 2)
+    const refs = this.referenceFiles()
+    params.push(limit * 2 + refs.size)
 
     const sql = `
       SELECT kc.*, bm25(knowledge_cards_fts, 2.0, 1.0, 0.5) AS rank_score
@@ -743,7 +842,7 @@ export class KnowledgeRepository {
 
     // Sort by combined RRF + tier score descending
     results.sort((a, b) => b.score - a.score)
-    return results.slice(0, limit)
+    return results.filter(r => !refs.has(r.card.rawFileId || '')).slice(0, limit)
   }
 
   listQueue(): KnowledgeCard[] {

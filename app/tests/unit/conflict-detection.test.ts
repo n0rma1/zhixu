@@ -15,3 +15,9 @@ it('identifies the two statements when the same threshold or permission changes'
   expect(conflictEvidence('允许批量导出', '禁止批量导出')).toContain('相反')
   expect(conflictEvidence('审批阈值为50,000元。', '审批阈值为50000元。')).toBeNull()
 })
+
+it('keeps formatting differences separate from rule changes and literal identifiers', () => {
+  expect(conflictEvidence('审批阈值为50,000元。', '审批阈值为 50000 元')).toBeNull()
+  expect(conflictEvidence('审批单A101必须复核', '审批单A102必须复核')).toBeNull()
+  expect(conflictEvidence('允许订单导出', '无需订单导出')).toBeNull()
+})

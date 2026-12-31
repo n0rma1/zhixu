@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { IPC_CHANNELS } from '@shared/ipc/channels'
 import type {
   AppSettings,
+  ExtractionReport,
   AssistantMessage,
   AssistantSession,
   BootstrapPayload,
@@ -164,6 +165,7 @@ interface AppState {
   projects: Project[]
   sources: DataSource[]
   library: BootstrapPayload['library']
+  extractionReport: ExtractionReport | null
   cards: KnowledgeCard[]
   queue: KnowledgeCard[]
   conflicts: ConflictRecord[]
@@ -248,6 +250,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   projects: [],
   sources: [],
   library: { byId: {}, history: {}, folders: [] },
+  extractionReport: null,
   cards: [],
   queue: [],
   conflicts: [],

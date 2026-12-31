@@ -91,9 +91,10 @@ export async function generateDeliverablePipeline(
   if (!tpl) throw new Error('所选模板不存在')
 
   const provider = gateway.resolveProviderForTask(tpl.code === 'design' ? 'code' : 'draft')
+  const refs = repos.kb.referenceFiles()
   const cards = input.refCardIds
     .map((id) => repos.kb.getCard(id))
-    .filter((c): c is KnowledgeCard => !!c && c.status === 'active' && (
+    .filter((c): c is KnowledgeCard => !!c && c.status === 'active' && !refs.has(c.rawFileId || '') && (
       c.tier === 'personal' || (c.tier === 'project' && c.projectId === project.id) ||
       (c.tier === 'product' && !!project.productId && c.productId === project.productId)
     ))

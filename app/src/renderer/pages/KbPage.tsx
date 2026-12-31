@@ -30,6 +30,7 @@ interface LinkageNode {
 export const KbPage: React.FC = () => {
   const {
     kbTab,
+    extractionReport: report,
     setKbTab,
     cards,
     sources,
@@ -337,13 +338,40 @@ export const KbPage: React.FC = () => {
         )}
       </div>
 
+      {report && (kbTab === 'cards' || kbTab === 'review') && (
+        <section className="card card-pad stack gap8" aria-label="本次提炼结果">
+          <div className="between wrap gap8">
+            <strong>已处理 {report.processedFiles} 份 · 新增 {report.createdCards} 张 · 重复 {report.duplicateCards} 条 · 冲突 {report.detectedConflicts} 条
+              {!!report.skippedProjectFiles && ` · 跳过项目资料 ${report.skippedProjectFiles} 份`}</strong>
+            <div className="row gap6">
+              {report.detectedConflicts > 0 && kbTab !== 'review' && <button className="btn soft xs" onClick={() => setKbTab('review')}>查看冲突</button>}
+              <button className="btn ghost xs" onClick={() => useAppStore.setState({ extractionReport: null })}>收起结果</button>
+            </div>
+          </div>
+          <span className="subtle">
+            模型提炼 {report.usedLlmFiles} 份 {report.usedLlmFiles > 0 && report.providerName ? `· ${report.providerName}` : ''}
+            {!!report.skippedLowSignal && ` · 无有效结果 ${report.skippedLowSignal} 份`}
+            {report.lastLlmError && ' · 部分文档已回退到本地摘要'}
+          </span>
+          {!!report.decisions?.length && <details>
+            <summary style={{ cursor: 'pointer' }}>查看重复来源与冲突依据</summary>
+            <div className="stack gap8" style={{ maxHeight: 260, overflowY: 'auto', marginTop: 10 }}>
+              {report.decisions.map((d,i) => <div key={i} className="sub-panel stack gap4">
+                <strong>{d.kind === 'duplicate' ? '重复 · 已复用' : '冲突 · 待裁决'} · {d.title}</strong>
+                <span className="subtle">{d.file}</span><span>{d.reason}</span>
+              </div>)}
+            </div>
+          </details>}
+        </section>
+      )}
+
       {/* Tab 1: 目录挂载与关联（含两阶段整理工作流 + 四列资料引用关联图） */}
       {kbTab === 'sources' && (
         <div className="stack gap14">
           <div className="notice blue between wrap">
             <span className="flex1" style={{ minWidth: 'min(360px, 100%)' }}>
               <strong>两阶段自动归纳工作流（零碎片逐条确认）：</strong>
-              挂载目录先做智能编目与降噪分级，勾选关键文档后由模型工作流<strong>自动归纳直接入库</strong>；仅在发现新旧口径冲突时才推送至「知识冲突裁决」由你人工拍板。
+              挂载目录先做智能编目与降噪分级，提炼时复用重复知识，新增内容自动入库，口径冲突交由你裁决。产品目录下的实施资料只作项目引用。
             </span>
             <button className="btn solid sm" onClick={() => setModal({ type: 'folderScan' })}>
               <FolderSearch size={14} /> 添加本地目录
@@ -450,7 +478,7 @@ export const KbPage: React.FC = () => {
               ))}
             </div>
           </div>
-          <KnowledgeLibrary key={tierFilter} tier={tierFilter} pool={cards.filter((c) => tierFilter === 'all' || c.tier === tierFilter)} />
+          <KnowledgeLibrary key={tierFilter} tier={tierFilter} pool={cards.filter((c) => tierFilter === 'all' || (c.tier === tierFilter && !c.projectReference))} />
         </div>
       )}
 

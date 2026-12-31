@@ -21,6 +21,7 @@ import type {
   CatalogedFile,
   DocumentPreviewPayload,
   FileDocRole,
+  ExtractionReport,
   KnowledgeCardType,
   Template
 } from '@shared/types/domain'
@@ -47,6 +48,7 @@ const roleBadge = (role: FileDocRole) =>
 const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
   const {
     sources,
+    openProject,
     activeJob,
     toggleJobPanel,
     closeModal,
@@ -66,7 +68,7 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [resyncing, setResyncing] = useState(false)
-  const [roleFilter, setRoleFilter] = useState<'all' | FileDocRole>('key')
+  const [roleFilter, setRoleFilter] = useState<'all' | 'project' | FileDocRole>('key')
   const [search, setSearch] = useState('')
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [useLlm, setUseLlm] = useState(true)
@@ -88,12 +90,12 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
       const items = res.data || []
       setFiles(items)
       // Pre-select ONLY uncurated 'key' documents (capped at 25 initially for crisp curation)
-      const initialKey = items.filter((f) => f.docRole === 'key' && !f.curated).slice(0, 25)
+      const initialKey = items.filter((f) => !f.projectReference && f.docRole === 'key' && !f.curated).slice(0, 25)
       if (initialKey.length > 0) {
         setSelectedIds(new Set(initialKey.map((f) => f.id)))
         setRoleFilter('key')
       } else {
-        const keyAll = items.filter((f) => f.docRole === 'key')
+        const keyAll = items.filter((f) => !f.projectReference && f.docRole === 'key')
         setSelectedIds(new Set(keyAll.slice(0, 20).map((f) => f.id)))
         setRoleFilter(keyAll.length > 0 ? 'key' : 'reference')
       }
@@ -129,17 +131,18 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
     let reference = 0
     let noise = 0
     for (const f of files) {
+      if (f.projectReference) continue
       if (f.docRole === 'key') key++
       else if (f.docRole === 'noise') noise++
       else reference++
     }
-    return { total: files.length, key, reference, noise }
+    return { total: files.length, key, reference, noise, projects: files.length - key - reference - noise }
   }, [files])
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
     return files.filter((f) => {
-      if (roleFilter !== 'all' && f.docRole !== roleFilter) return false
+      if (roleFilter !== 'all' && (f.projectReference ? 'project' : f.docRole) !== roleFilter) return false
       if (q && !(f.relPath + f.docReason).toLowerCase().includes(q)) return false
       return true
     })
@@ -154,16 +157,17 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
     })
   }
 
+  const selectable = filtered.filter(f => !f.projectReference)
   const selectFiltered = () => {
     setSelectedIds((prev) => {
       const next = new Set(prev)
-      filtered.forEach((f) => next.add(f.id))
+      selectable.forEach((f) => next.add(f.id))
       return next
     })
   }
 
   const selectKeyUncurated = () => {
-    setSelectedIds(new Set(files.filter((f) => f.docRole === 'key' && !f.curated).map((f) => f.id)))
+    setSelectedIds(new Set(files.filter((f) => !f.projectReference && f.docRole === 'key' && !f.curated).map((f) => f.id)))
   }
 
   const runCuration = async () => {
@@ -171,14 +175,7 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
     if (ids.length === 0) return toast('请至少勾选 1 份关键文档进行提炼整理')
     setCurating(true)
     const res = await invoke<{
-      report: {
-        processedFiles: number
-        createdCards: number
-        detectedConflicts: number
-        usedLlmFiles: number
-        providerName?: string
-        lastLlmError?: string
-      }
+      report: ExtractionReport
     }>(IPC_CHANNELS.SOURCE_CURATE_FILES, {
       sourceId,
       rawFileIds: ids,
@@ -190,18 +187,8 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
       closeModal()
       setKbTab(res.report.detectedConflicts > 0 ? 'review' : 'cards')
       setPage('kb')
-      const eng = res.report.providerName ? `（${res.report.providerName}）` : ''
-      const conflictNote =
-        res.report.detectedConflicts > 0
-          ? `；发现 ${res.report.detectedConflicts} 处口径冲突待你裁决`
-          : '，已全部自动归纳入库'
-      const errNote =
-        res.report.usedLlmFiles === 0 && res.report.lastLlmError
-          ? `；模型回退原因：${res.report.lastLlmError.slice(0, 60)}`
-          : ''
-      toast(
-        `知识归纳完成${eng}：处理 ${res.report.processedFiles} 份文档 → ${res.report.createdCards} 张卡片（大模型归纳 ${res.report.usedLlmFiles} 份${conflictNote}${errNote}）`
-      )
+      useAppStore.setState({ extractionReport: res.report })
+      if (res.report.lastLlmError) toast('部分文档已回退到本地摘要 · ' + res.report.lastLlmError.slice(0, 60))
     }
   }
 
@@ -254,11 +241,12 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
           )}
 
           <div className="notice blue">
-            <strong>自动归纳 · 冲突才需人工决策：</strong>
+            <strong>提炼前检查来源，入库前比对内容。</strong>
             目录已编目共 <strong>{counts.total}</strong> 份文件，识别出{' '}
             <strong>{counts.key} 份核心关键文档</strong>，并默认过滤{' '}
             <strong>{counts.noise} 份原始数据表 / 录屏链接 / 备份等低价值文件</strong>
-            。选中的文档将由模型工作流自动归纳并<strong>直接入库</strong>（无需逐条人工复核），仅当与已有知识存在冲突时才推送至「知识冲突裁决」。
+            。同一空间内，相同文件复用提炼结果，正文与适用条件相同的知识只关联来源。规则冲突提交裁决。
+            {counts.projects > 0 && <div><strong>项目引用 {counts.projects} 份</strong> · 实施资料仅供查阅，全选也不会提取为产品知识。</div>}
           </div>
 
           <div className="between wrap gap8">
@@ -272,6 +260,9 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
               <button className={roleFilter === 'noise' ? 'on' : ''} onClick={() => setRoleFilter('noise')}>
                 已过滤低价值 ({counts.noise})
               </button>
+              {counts.projects > 0 && <button className={roleFilter === 'project' ? 'on' : ''} onClick={() => setRoleFilter('project')}>
+                项目引用 ({counts.projects})
+              </button>}
               <button className={roleFilter === 'all' ? 'on' : ''} onClick={() => setRoleFilter('all')}>
                 全部 ({counts.total})
               </button>
@@ -290,8 +281,8 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
               <button className="btn soft xs" onClick={selectKeyUncurated}>
                 <Filter size={11} /> 仅选未整理的关键文档
               </button>
-              <button className="btn ghost xs" onClick={selectFiltered}>
-                全选当前列表 ({filtered.length})
+              <button className="btn ghost xs" onClick={selectFiltered} disabled={!selectable.length}>
+                全选当前列表 ({selectable.length})
               </button>
               <button className="btn ghost xs" onClick={() => setSelectedIds(new Set())}>
                 清空勾选
@@ -337,6 +328,18 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
               <div className="card-pad subtle">当前分类下暂无文件，请切换上方分类标签查看。</div>
             ) : (
               filtered.map((f) => {
+                if (f.projectReference) {
+                  const { name, projectId } = f.projectReference
+                  return <div className="lrow" key={f.id}>
+                    <FileText size={14}/>
+                    <div className="col flex1 gap4" style={{ minWidth: 0 }}>
+                      <strong className="ellipsis" title={f.relPath}>{f.relPath}</strong>
+                      <span className="subtle">项目引用 · {name} · 不提取到产品层</span>
+                    </div>
+                    {projectId && <button className="btn soft xs" onClick={() => { closeModal(); openProject(projectId) }}>进入项目</button>}
+                    <button className="btn ghost xs" onClick={() => invoke(IPC_CHANNELS.APP_OPEN_EXTERNAL_PATH, { filePath: f.absPath })}>定位原件</button>
+                  </div>
+                }
                 const badge = roleBadge(f.docRole)
                 const checked = selectedIds.has(f.id)
                 return (
@@ -778,7 +781,7 @@ const DocViewerModal: React.FC<{ rawFileId: string }> = ({ rawFileId }) => {
   const curateThisDoc = async () => {
     if (!file) return
     setCuratingDoc(true)
-    const res = await invoke<{ report: { createdCards: number; usedLlmFiles: number } }>(
+    const res = await invoke<{ report: ExtractionReport }>(
       IPC_CHANNELS.SOURCE_CURATE_FILES,
       {
         sourceId: file.sourceId,
@@ -791,8 +794,8 @@ const DocViewerModal: React.FC<{ rawFileId: string }> = ({ rawFileId }) => {
       await bootstrap()
       closeModal()
       setPage('kb')
-      setKbTab('cards')
-      toast(`已自动归纳《${fileName}》→ 产出 ${res.report.createdCards} 张知识卡片并直接入库`)
+      setKbTab(res.report.detectedConflicts ? 'review' : 'cards')
+      useAppStore.setState({ extractionReport: res.report })
     }
   }
 
@@ -971,10 +974,10 @@ const DocViewerModal: React.FC<{ rawFileId: string }> = ({ rawFileId }) => {
             </button>
             <button
               className="btn sm"
-              disabled={!payload || curatingDoc}
+              disabled={!payload || !!file?.projectReference || curatingDoc}
               onClick={curateThisDoc}
             >
-              <Sparkles size={13} /> {curatingDoc ? '精炼中…' : '精炼为知识卡片'}
+              <Sparkles size={13} /> {file?.projectReference ? '项目引用 · 不提炼' : curatingDoc ? '精炼中…' : '精炼为知识卡片'}
             </button>
           </div>
           <div className="row gap8">

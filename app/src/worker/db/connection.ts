@@ -1,3 +1,4 @@
+import { CARD_SOURCES_SQL } from './migrations/006_card_sources'
 import fs from 'fs'
 import path from 'path'
 import Database from 'better-sqlite3'
@@ -119,4 +120,7 @@ export function runMigrations(db: Database.Database): void {
     db.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (4, ?)').run(new Date().toISOString())
   })()
   db.transaction(() => db.exec(LIBRARY_SQL))()
+  db.transaction(() => {
+    if (!db.prepare('SELECT 1 FROM schema_migrations WHERE version = 6').get()) db.exec(CARD_SOURCES_SQL)
+  })()
 }

@@ -492,12 +492,12 @@ export class ZhixuCoreService {
       case IPC_CHANNELS.KB_PREVIEW_PROMOTE:
         return buildPromotePreview(this.repos, String(p.cardId))
       case IPC_CHANNELS.KB_CONFIRM_PROMOTE:
-        return confirmPromoteCard(this.repos, {
+        return this.dbCtx.db.transaction(() => confirmPromoteCard(this.repos, {
           sourceCardId: String(p.sourceCardId),
           title: String(p.title),
           content: String(p.content),
           cardType: p.cardType as KnowledgeCardType | undefined
-        })
+        }))()
       case IPC_CHANNELS.KB_GET_PERSONAL_PROFILE:
         return this.repos.kb.getPersonalProfile()
 

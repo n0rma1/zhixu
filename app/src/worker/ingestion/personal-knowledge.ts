@@ -1,3 +1,4 @@
+import { knowledgeKey } from '../../shared/knowledge-comparison'
 import { z } from 'zod'
 import { eligibleSource, extractionScope, EXTRACTION_BATCH_SIZE } from '../../shared/personal-knowledge'
 import type { PersonalKnowledgeDraft } from '../../shared/types/domain'
@@ -41,6 +42,8 @@ export async function extractPersonalKnowledge(
   const ids = z.array(text).min(1).max(EXTRACTION_BATCH_SIZE).parse(cardIds)
   const cards = [...new Set(ids)].map((id) => sourceCard(repos, id))
   if (new Set(cards.map(extractionScope)).size !== 1) throw new Error('不同项目或产品须分批抽取')
+  const references = repos.kb.referenceFiles()
+  if (cards.some(c => references.has(c.rawFileId || ''))) throw new Error('请从项目空间抽取实施资料')
   const sources = cards.map((card, i) => {
     const body = [card.content, card.applicableCondition].filter(Boolean).join('\n')
     const masked = maskPersonalKnowledge(repos, card.title, body)
@@ -104,18 +107,21 @@ export async function extractPersonalKnowledge(
 }
 
 export function confirmPersonalKnowledge(repos: Repositories, input: unknown) {
-  const existing = repos.kb.listCards({ tier: 'personal' })
+  const existing = repos.kb.extractionCandidates({ tier: 'personal', projectId: null, productId: null })
   const promoted = new Set(existing.map((card) => card.promotedFromCardId))
-  const contents = new Set(existing.map((card) => card.content.trim()))
+  const contents = new Set(existing.map(knowledgeKey))
   let created = 0
+  let conflicts = 0
   for (const draft of drafts.parse(input)) {
     const source = sourceCard(repos, draft.sourceCardId)
     if (source.updatedAt !== draft.sourceUpdatedAt) throw new Error('来源卡片已变化，请重新抽取')
-    if (promoted.has(source.id) || contents.has(draft.content)) continue
-    confirmPromoteCard(repos, draft)
+    const key = knowledgeKey({ content: draft.content, applicableCondition: null })
+    if (promoted.has(source.id) || contents.has(key)) continue
+    const card = confirmPromoteCard(repos, draft)
     promoted.add(source.id)
-    contents.add(draft.content)
-    created++
+    contents.add(key)
+    if (card.status === 'pending_review') conflicts++
+    else created++
   }
-  return { created }
+  return conflicts ? { created, conflicts } : { created }
 }

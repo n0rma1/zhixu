@@ -65,6 +65,7 @@ export const ExtractedCardItemSchema = z.object({
   title: z.string().min(2).max(140),
   content: z.string().min(5).max(2000),
   originAnchor: z.string().default(''),
+  applicableCondition: z.string().trim().nullish(),
   confidence: z.number().int().min(0).max(100).default(88)
 })
 

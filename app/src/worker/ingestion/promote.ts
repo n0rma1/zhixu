@@ -1,3 +1,4 @@
+import { compareKnowledge } from '../../shared/knowledge-comparison'
 import type { KnowledgeCard, PromoteEntityMatch, PromotePreview } from '../../shared/types/domain'
 import type { Repositories } from '../db/seed'
 
@@ -8,7 +9,7 @@ import type { Repositories } from '../db/seed'
  */
 export function buildPromotePreview(repos: Repositories, cardId: string): PromotePreview {
   const card = repos.kb.getCard(cardId)
-  if (!card || card.status !== 'active' || card.tier === 'personal') {
+  if (!card || card.projectReference || card.status !== 'active' || card.tier === 'personal') {
     throw new Error('请选择生效的产品或项目卡片')
   }
   return { sourceCard: card, ...maskPersonalKnowledge(repos, card.title, card.content) }
@@ -111,17 +112,20 @@ export function confirmPromoteCard(
   }
 ): KnowledgeCard {
   const source = repos.kb.getCard(input.sourceCardId)
-  if (!source || source.tier === 'personal' || source.status !== 'active') {
+  if (!source || source.projectReference || source.tier === 'personal' || source.status !== 'active') {
     throw new Error('请选择生效的产品或项目卡片')
   }
   if (!input.title.trim() || !input.content.trim()) throw new Error('请填写标题和正文')
 
+  const pool = repos.kb.extractionCandidates({ tier: 'personal', projectId: null, productId: null })
+  const match = compareKnowledge(pool, { content: input.content, applicableCondition: null })
+  if (match.kind === 'duplicate') throw new Error('个人层已有相同内容，未重复入库')
   const created = repos.kb.createCard({
     tier: 'personal',
     projectId: null,
     productId: null,
     cardType: input.cardType ?? '案例经验',
-    status: 'active',
+    status: match.kind === 'conflict' ? 'pending_review' : 'active',
     title: input.title.trim(),
     content: input.content.trim(),
     originLabel: source.tier === 'product' ? '产品知识脱敏沉淀' : '项目复盘脱敏沉淀',
@@ -131,6 +135,10 @@ export function confirmPromoteCard(
     promotedFromCardId: source.id
   })
 
+  if (match.kind === 'conflict') {
+    repos.kb.createConflict({ tier: 'personal', businessObject: created.title,
+      oldCardId: match.card.id, newCardId: created.id, aiAdvice: match.evidence })
+  }
   repos.settings.logAudit('kb:promote', 'knowledge_card', created.id, {
     fromTier: source.tier,
     toTier: 'personal'

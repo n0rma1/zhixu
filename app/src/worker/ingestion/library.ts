@@ -83,7 +83,13 @@ export class KnowledgeLibraryService {
       const old = this.repos.kb.getCard(link.id)
       if (old && scopeOf(old) === scopeOf(successor)) (history[id] ||= []).push(old)
     }
-    return { byId, folders, history }
+    const sources: NonNullable<Library['sources']> = {}
+    const linksToFiles = this.db.prepare(`SELECT s.card_id AS cardId, r.id, r.rel_path AS path, s.anchor
+      FROM knowledge_card_sources s JOIN raw_files r ON r.id=s.raw_file_id AND r.sha256=s.file_hash
+      JOIN knowledge_cards k ON k.id=s.card_id WHERE r.is_removed=0 AND k.status IN ('active','archived')`)
+      .all() as {cardId:string; id:string; path:string; anchor:string}[]
+    for (const { cardId, ...file } of linksToFiles) (sources[cardId] ||= []).push(file)
+    return { byId, folders, history, sources }
   }
 
   private revision(card: KnowledgeCard, meta: Placement) {
@@ -148,6 +154,8 @@ export class KnowledgeLibraryService {
 
   async organize(input: unknown): Promise<Proposal[]> {
     const cards = ids.parse(input).map((id) => this.active(id))
+    const references = this.repos.kb.referenceFiles()
+    if (cards.some(c => references.has(c.rawFileId || ''))) throw new Error('项目引用不能按产品知识整理')
     const scope = scopeOf(cards[0])
     if (cards.length > 16 || cards.some((c) => scopeOf(c) !== scope)) throw new Error('请分空间整理，每批最多 16 张')
     const all = this.repos.kb.listCards()
@@ -186,6 +194,8 @@ export class KnowledgeLibraryService {
     const { kind, ids: keys } = z.object({ kind: z.enum(['merge','product','overview','compare']), ids }).parse(input)
     const cards = keys.map((id) => this.active(id))
     const first = cards[0]
+    const references = this.repos.kb.referenceFiles()
+    if (cards.some(c => references.has(c.rawFileId || ''))) throw new Error('项目引用不能用作产品知识')
     const project = first.projectId ? this.repos.projects.getProject(first.projectId) : null
     if (kind === 'compare') {
       if (first.tier !== 'project' || !project?.productId || !cards.some((c) => c.tier === 'product') || cards.some((c) =>
@@ -251,7 +261,7 @@ export class KnowledgeLibraryService {
       const { byId } = this.load(all)
       const product = kind === 'product'
       const meta = byId[first.id]
-      const target = product ? all.filter((c) => c.tier === 'product' && c.productId === project!.productId) : []
+      const target = product ? all.filter((c) => !c.projectReference && c.tier === 'product' && c.productId === project!.productId) : []
       if (target.some((c) => c.promotedFromCardId === first.id || c.content.trim() === draft.content)) {
         throw new Error('该经验已沉淀或产品层已有相同正文')
       }

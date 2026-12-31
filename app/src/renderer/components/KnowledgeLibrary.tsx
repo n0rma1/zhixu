@@ -59,13 +59,13 @@ export function KnowledgeLibrary({ pool, project, tier = 'all' }: { pool: Card[]
     return pool.some((c) => scopeOf(c) === id && match(meta(c).path)) ||
       library.folders.some((f) => f.scope === id && match(f.path))
   })
-  const scoped = pool.filter((c) => !scope || scopeOf(c) === scope)
+  const scoped = pool.filter((c) => !scope || (!c.projectReference && scopeOf(c) === scope))
   const current = project || projects.find((p) => scope === 'project:' + p.id)
   const paths = unique([
     ...scoped.map((c) => meta(c).path),
     ...library.folders.filter((f) => scope ? f.scope === scope : scopeOptions.has(f.scope)).map((f) => f.path)
   ])
-  const inherited = current?.productId ? cards.filter((c) => c.tier === 'product' && c.productId === current.productId) : []
+  const inherited = current?.productId ? cards.filter((c) => !c.projectReference && c.tier === 'product' && c.productId === current.productId) : []
   const suggestions = unique([...paths, ...inherited.map((c) => meta(c).path),
     ...library.folders.filter((f) => f.scope === 'product:' + current?.productId).map((f) => f.path)])
   const trail = (c: Card) => byStage ? meta(c).stage : meta(c).path
@@ -76,9 +76,10 @@ export function KnowledgeLibrary({ pool, project, tier = 'all' }: { pool: Card[]
   const visible = scoped.filter((c) => matches(c, folder) && (!type || c.cardType === type)
     && (!tag || meta(c).tags.includes(tag)) && [c.title, c.content, c.originLabel, meta(c).summary, owner(c),
       meta(c).path, meta(c).stage, ...meta(c).tags].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
-  const checked = visible.filter((c) => picked.includes(c.id))
+  const selectable = visible.filter(c => !c.projectReference)
+  const checked = selectable.filter((c) => picked.includes(c.id))
   const selected = new Set(checked.map((c) => c.id))
-  const target = checked.length ? checked : visible
+  const target = checked.length ? checked : selectable
   const productSpace = project?.line === '产品' && !!project.productId
   const productCount = pool.filter((c) => c.tier === 'product').length
   const heading = project ? productSpace ? '产品空间知识卡片' : '本项目专属知识卡片' : '知识目录'
@@ -130,6 +131,7 @@ export function KnowledgeLibrary({ pool, project, tier = 'all' }: { pool: Card[]
     }
   }
   const compose = (kind: Composition['kind'], list: Card[]) => {
+    if (list.some(c => c.projectReference)) return toast('实施资料请在对应项目中整理')
     if (kind !== 'compare' && new Set(list.map(scopeOf)).size !== 1) return toast('请选择同一个产品、项目或个人层的卡片')
     if (kind === 'merge' && (list.length < 2 || list.length > 16)) return toast('每次可整合 2 至 16 张卡片')
     setModal({ type: 'compose', ids: list.map((c) => c.id), kind })
@@ -170,10 +172,10 @@ export function KnowledgeLibrary({ pool, project, tier = 'all' }: { pool: Card[]
     const linked = c.tier === 'project' && c.projectId && projects.find((p) => p.id === c.projectId)?.productId
     return <article key={c.id} className={`kl-row ${selected.has(c.id) ? 'picked' : ''}`}
       draggable={!open} onDragStart={(e) => e.dataTransfer.setData('application/x-zhixu-card', c.id)} onDragEnd={() => setDrop('')}>
-      <input type="checkbox" aria-label={`选择${shortTitle(c)}`} checked={selected.has(c.id)} onChange={() => setPicked(toggle([...selected], c.id))}/>
+      <input type="checkbox" disabled={!!c.projectReference} aria-label={`选择${shortTitle(c)}`} checked={selected.has(c.id)} onChange={() => setPicked(toggle([...selected], c.id))}/>
       <div className="kl-copy">
         <div className="row wrap gap6">
-          <span className={`pill ${label(c)}`}>{project && c.tier === 'project' ? '项目专属' : TIER_LABELS[c.tier]}</span>
+          <span className={`pill ${label(c)}`}>{c.projectReference ? '项目引用' : project && c.tier === 'project' ? '项目专属' : TIER_LABELS[c.tier]}</span>
           <span className="kl-path">{m.path.replace('/', '  /  ')}</span>
           <span className="subtle">{c.cardType} · {m.stage}</span>
           {!project && c.tier !== 'personal' && <span className="subtle">{owner(c)}</span>}
@@ -183,9 +185,14 @@ export function KnowledgeLibrary({ pool, project, tier = 'all' }: { pool: Card[]
           {shortTitle(c)}{open ? <ChevronDown size={14}/> : <ChevronRight size={14}/>}
         </button>
         <p className={open ? 'kl-full' : 'kl-preview'}>{open ? c.content : m.summary || excerpt(c.content)}</p>
+        {open && (library.sources?.[c.id]?.length || 0) > 1 && <details>
+          <summary>全部来源（{library.sources![c.id].length}）</summary>
+          {library.sources![c.id].map(f => <div key={f.id}><button className="btn ghost xs" onClick={() => setModal({ type: 'docViewer', rawFileId: f.id })}>{f.path} · {f.anchor}</button></div>)}
+        </details>}
         {open && c.applicableCondition && <div className="notice">适用条件 · {c.applicableCondition}</div>}
         <div className="row wrap gap6">{origin(c)}<span className="subtle">{c.versionLabel} · 引用 {c.usedCount} 次</span></div>
-        {open && <div className="row wrap gap6">
+        {open && c.projectReference && <div className="notice">仅供历史查阅 · {c.projectReference.name}。不参与产品基线检索或自动提炼。</div>}
+        {open && !c.projectReference && <div className="row wrap gap6">
           <button className="btn xs" onClick={() => setModal({ type: 'editCard', cardId: c.id })}>编辑</button>
           <button className="btn xs" onClick={() => move([c])}>分类与标签</button>
           {c.cardType === '待确认项' && <button className="btn soft xs" onClick={() => setModal({ type: 'confirmCard', cardId: c.id })}>确认结论</button>}
@@ -211,6 +218,10 @@ export function KnowledgeLibrary({ pool, project, tier = 'all' }: { pool: Card[]
         const prior = library.history[c.id] || []
         for (const d of [c, ...prior]) {
           if (prior.length && !d.rawFileId && d === c) continue
+          for (const source of library.sources?.[d.id] || []) {
+            if (source.id === d.rawFileId) continue
+            docs.set(source.id, [...(docs.get(source.id) || []), { ...d, rawFileId: source.id, originLabel: source.path }])
+          }
           const key = d.rawFileId || d.originLabel
           docs.set(key, [...(docs.get(key) || []), d])
         }
@@ -231,9 +242,9 @@ export function KnowledgeLibrary({ pool, project, tier = 'all' }: { pool: Card[]
     }
     if (view === '重复与整合') {
       const pairs = new Map<string, { list: Card[]; reason: string }>()
-      for (const list of duplicateGroups(visible)) pairs.set(list.map((c) => c.id).sort().join('|'), { list, reason: '正文相同 · 请复核出处及适用条件' })
-      for (const c of visible) {
-        const list = [c, ...visible.filter((v) => meta(c).related?.includes(v.id) && scopeOf(c) === scopeOf(v))]
+      for (const list of duplicateGroups(selectable)) pairs.set(list.map((c) => c.id).sort().join('|'), { list, reason: '正文相同 · 请复核出处及适用条件' })
+      for (const c of selectable) {
+        const list = [c, ...selectable.filter((v) => meta(c).related?.includes(v.id) && scopeOf(c) === scopeOf(v))]
         const key = list.map((v) => v.id).sort().join('|')
         if (list.length > 1 && !pairs.has(key)) pairs.set(key, { list, reason: meta(c).reason || 'AI 建议整合' })
       }
@@ -263,7 +274,8 @@ export function KnowledgeLibrary({ pool, project, tier = 'all' }: { pool: Card[]
     return groups.map(([name, list]) => <div className="kl-block" key={name}>
       <div className="between wrap gap8"><strong>{name} · {list.length} 张</strong>
         {unique(list.map(scopeOf)).map((s) => {
-          const entries = list.filter((c) => scopeOf(c) === s)
+          const entries = list.filter((c) => !c.projectReference && scopeOf(c) === s)
+          if (!entries.length) return null
           return <button key={s} className="btn soft xs" onClick={() => compose('overview', entries)}>
             <Sparkles size={12}/> AI 综述 · {owner(entries[0])}
           </button>
@@ -335,12 +347,12 @@ export function KnowledgeLibrary({ pool, project, tier = 'all' }: { pool: Card[]
           </div>
           <nav className="row wrap gap6">{views.map((v) => <button key={v} className={`rtag ${view === v ? 'active' : ''}`}
             onClick={() => { setView(v); setPicked([]) }}>{v}</button>)}</nav>
-          {view === '知识卡片' && visible.length > 0 && <div className="row wrap gap6">
-            <label className="row gap6"><input type="checkbox" checked={selected.size === visible.length}
-              onChange={() => setPicked(selected.size === visible.length ? [] : visible.map((c) => c.id))}/>
-              {selected.size ? `已选 ${selected.size} / ${visible.length}` : `全选当前（${visible.length}）`}
+          {view === '知识卡片' && selectable.length > 0 && <div className="row wrap gap6">
+            <label className="row gap6"><input type="checkbox" checked={selected.size === selectable.length}
+              onChange={() => setPicked(selected.size === selectable.length ? [] : selectable.map((c) => c.id))}/>
+              {selected.size ? `已选 ${selected.size} / ${selectable.length}` : `全选当前（${selectable.length}）`}
             </label>
-            {visible.some(pending) && <button className="btn ghost xs" onClick={() => setPicked(visible.filter(pending).map((c) => c.id))}>仅选待确认</button>}
+            {selectable.some(pending) && <button className="btn ghost xs" onClick={() => setPicked(selectable.filter(pending).map((c) => c.id))}>仅选待确认</button>}
             {!!checked.length && <>
               <button className="btn xs" onClick={() => move(checked)}>移动分类</button>
               {checked.length > 1 && <button className="btn soft xs" onClick={() => compose('merge', checked)}>整合所选</button>}

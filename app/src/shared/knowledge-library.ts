@@ -1,3 +1,4 @@
+import { knowledgeKey } from './knowledge-comparison'
 import type { KnowledgeCard, Project } from './types/domain'
 
 export interface Placement {
@@ -15,6 +16,7 @@ export interface Library {
   byId: Record<string, Placement>
   folders: { scope: string; path: string }[]
   history: Record<string, KnowledgeCard[]>
+  sources?: Record<string, { id: string; path: string; anchor: string }[]>
 }
 
 export interface Proposal extends Placement {
@@ -131,7 +133,7 @@ export function inferPlacement(card: KnowledgeCard, file = '', project?: Project
 export function duplicateGroups(cards: KnowledgeCard[]) {
   const groups = new Map<string, KnowledgeCard[]>()
   for (const c of cards) {
-    const key = scopeOf(c) + '|' + c.content.replace(/\s+/g, '')
+    const key = scopeOf(c) + '|' + knowledgeKey(c)
     const list = groups.get(key) || []
     list.push(c)
     groups.set(key, list)

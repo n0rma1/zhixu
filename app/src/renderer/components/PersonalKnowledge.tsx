@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { Check, ChevronDown, Loader2, Sparkles, X } from 'lucide-react'
 import { IPC_CHANNELS } from '@shared/ipc/channels'
-import { eligibleSource } from '@shared/personal-knowledge'
+import { compareKnowledge } from '@shared/knowledge-comparison'
+import { distinctSources } from '@shared/personal-knowledge'
 import type { KnowledgeCard, PersonalKnowledgeDraft } from '@shared/types/domain'
 import { usePersonalExtraction, type Candidate } from '../stores/personalExtraction'
 import { useAppStore } from '../stores/appStore'
@@ -14,10 +15,7 @@ export function ExtractPersonalButton({ visible, selected }: {
   const hasJob = usePersonalExtraction((state) => !!state.job)
   const prepare = usePersonalExtraction((state) => state.prepare)
   if (!visible.some((card) => card.tier !== 'personal')) return null
-  const promoted = new Set(cards.filter((c) => c.tier === 'personal').map((c) => c.promotedFromCardId))
-  const sources = visible.filter((card) =>
-    (!selected.size || selected.has(card.id)) && eligibleSource(card) && !promoted.has(card.id)
-  )
+  const sources = distinctSources(visible, selected, cards)
 
   return (
     <button
@@ -48,6 +46,14 @@ export function PersonalKnowledgeModal() {
   const failed = status === 'failed'
   const done = status === 'done'
   const selected = items.filter((item) => item.checked)
+  const personal = cards.filter(c => c.tier === 'personal')
+  const pool = personal.map(c => ({ content: c.content, applicableCondition: c.applicableCondition, status: c.status, title: c.title }))
+  const checks = items.map(item => {
+    const draft = { ...item, status: 'active' as const, applicableCondition: null }
+    const match = compareKnowledge(pool, draft)
+    if (item.checked && match.kind === 'new') pool.push(draft)
+    return match
+  })
   const productCount = sources.filter((c) => c.tier === 'product').length
 
   const routeId = taskRoutes.find((route) => route.taskType === 'extract')?.providerId
@@ -84,11 +90,16 @@ export function PersonalKnowledgeModal() {
 
   const confirm = async () => {
     setSaving(true)
-    const result = await invoke<{ created: number }>(IPC_CHANNELS.KB_CONFIRM_PERSONAL, { drafts: selected })
+    const result = await invoke<{ created: number; conflicts?: number }>(IPC_CHANNELS.KB_CONFIRM_PERSONAL, { drafts: selected })
     if (result) {
       await bootstrap()
       finish()
-      toast(`已沉淀 ${result.created} 条个人知识，跳过 ${selected.length - result.created} 条重复内容`)
+      const conflicts = result.conflicts || 0
+      toast(`新增 ${result.created} 条个人知识 · 重复 ${selected.length - result.created - conflicts} 条 · 冲突待裁决 ${conflicts} 条`)
+      if (conflicts) {
+        useAppStore.getState().setPage('kb')
+        useAppStore.getState().setKbTab('review')
+      }
     } else {
       setSaving(false)
     }
@@ -151,7 +162,8 @@ export function PersonalKnowledgeModal() {
             <span className="subtle">仅将本批和后续批次的脱敏内容提交给所选模型，不修改全局设置。</span>
           </div>}
           {done && !items.length && <div className="notice">未发现新的可复用经验，未写入个人层。</div>}
-          {items.map((item) => {
+          {items.map((item, index) => {
+            const match = checks[index]
             const source = sources.find((card) => card.id === item.sourceCardId)
             return (
               <div className="sub-panel stack gap8" key={item.sourceCardId}>
@@ -160,6 +172,8 @@ export function PersonalKnowledgeModal() {
                     onChange={(e) => edit(item.sourceCardId, { checked: e.target.checked })} />
                   <strong>纳入个人层</strong>
                 </label>
+                {match.kind === 'duplicate' && <div className="notice">与「{match.card.title}」重复，确认时会跳过。</div>}
+                {match.kind === 'conflict' && <div className="notice amber">确认后进入冲突裁决。{match.evidence}</div>}
                 <details>
                   <summary className="subtle" style={{ cursor: 'pointer' }}>查看来源 · {source?.title}</summary>
                   <p style={{ whiteSpace: 'pre-wrap' }}>{source?.content}</p>

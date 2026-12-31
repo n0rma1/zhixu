@@ -1495,6 +1495,14 @@
         bindKnowledgeModuleEvents();
       }
       bindCatalog();
+      const result = STATE.lastIngestResult
+      if (STATE.view === 'knowledge' && result && ['cards','review'].includes(STATE.kbSubTab)) {
+        root.insertAdjacentHTML('afterbegin', `<section class="card stack">
+          <div class="between"><strong>${libEscape(result.summary)}</strong><button class="btn-ghost" id="hideIngest">收起结果</button></div>
+          <details><summary>查看重复来源与冲突依据</summary>${result.logs.map(line=>`<div>${libEscape(line)}</div>`).join('')}</details>
+        </section>`)
+        $('#hideIngest').onclick = () => { STATE.lastIngestResult=null;render() }
+      }
     }
 
     /* ============================================================
@@ -2629,7 +2637,7 @@
 
       return `
         <div class="notice brand between wrap">
-          <span><strong>两阶段自动归纳工作流（资料不搬家 · 零碎片逐条确认）：</strong>挂载目录先做智能编目与防噪音分级（自动过滤原始 CSV/纯链接），勾选关键文档后由模型自动归纳直接入库；仅冲突项推送至「知识冲突裁决」。</span>
+          <span><strong>两阶段自动归纳工作流（资料不搬家 · 零碎片逐条确认）：</strong>挂载目录先做智能编目与防噪音分级（自动过滤原始 CSV/纯链接），产品目录下的实施资料仅作引用。自动复用重复知识，新增结论入库，规则冲突提交裁决。</span>
           <button class="btn-primary btn-sm" id="btnMountDirCard">+ 添加本地目录</button>
         </div>
 
@@ -2964,7 +2972,7 @@
       };
       return `
         <div class="notice brand">
-          <strong>治理原则（零碎片逐条确认）：</strong>碎片化知识与常规摘要已由模型工作流<strong>自动归纳直接入库</strong>，无需人工逐条复核；仅在逐句比对发现同一操作要求相反或数值/阈值变化时在此拦截，支持 5 种裁决动作与裁决历史回溯。
+          <strong>治理原则（零碎片逐条确认）：</strong>重复内容已关联来源，<strong>新增知识自动入库</strong>，无需人工逐条复核；仅在逐句比对发现同一操作要求相反或数值/阈值变化时在此拦截，支持 5 种裁决动作与裁决历史回溯。
         </div>
         <div class="card">
           <div class="card-hd">
@@ -4018,25 +4026,37 @@
     function openCurateSourceModal(srcId) {
       const src = STATE.sources.find(s => s.id === srcId) || STATE.sources[0];
       const catalog = [
-        { id: 'f1', path: '02 方案设计/A项目_业务系统总体蓝图设计_V2.docx', role: 'key', score: 96, reason: '核心蓝图与总体架构文档', checked: true },
-        { id: 'f2', path: '03 详细设计/采购审批与ERP对接详细设计说明书.docx', role: 'key', score: 94, reason: '接口契约与源码行号对齐文档', checked: true },
-        { id: 'f3', path: '01 需求调研/客户访谈与口径评审纪要_1224.docx', role: 'key', score: 89, reason: '关键干系人决策与口径纪要', checked: true },
+        { id: 'f1', path: '02 方案设计/订货规则设计.docx', role: 'key', score: 96, reason: '核心蓝图与总体架构文档', checked: true },
+        { id: 'f2', path: '03 详细设计/订货规则副本.docx', role: 'key', score: 94, reason: '业务规则详细说明', checked: true },
+        { id: 'f3', path: '01 需求/订货上限调整说明.docx', role: 'key', score: 89, reason: '新版本规则调整', checked: true },
         { id: 'f4', path: '99 原始数据/装机验证数据.csv', role: 'noise', score: 18, reason: '原始 CSV 数据表（已自动识别 GBK 并屏蔽）', checked: false },
         { id: 'f5', path: '99 原始数据/项目培训录屏链接.txt', role: 'noise', score: 12, reason: '纯 URL 链接清单，已过滤', checked: false }
       ];
+      const references = src.tier === 'product' ? [
+        { id:'p1', path:'08 项目实施/A项目/需求说明.docx', role:'project', reason:'已关联 A 项目', projectId:'p1' },
+        { id:'p2', path:'08 项目实施/B项目/实施方案.docx', role:'project', reason:'已关联 B 项目', projectId:'p2' },
+        { id:'p3', path:'08 项目实施/其他/交付说明.md', role:'project', reason:'未单独挂载的实施资料' }
+      ] : []
+      catalog.push(...references)
       let roleTab = 'key';
       const draw = () => {
         const shown = catalog.filter(x => roleTab === 'all' || x.role === roleTab);
         const selCnt = catalog.filter(x => x.checked).length;
         openModal('知识归纳工作流', `两阶段知识整理与自动归纳 · ${src?.name || '本地目录'}`, `
-          <div class="notice brand"><strong>自动归纳 · 冲突才需人工决策：</strong>系统已从目录自动识别 <strong>3 份核心关键文档</strong>，并默认过滤 <strong>2 份 CSV/纯链接噪音</strong>。勾选文档将由模型自动归纳<strong>直接入库</strong>，仅发现口径冲突时才推送至「知识冲突裁决」。</div>
+          <div class="notice brand">相同文件复用结果，相同结论关联来源，冲突进入裁决。${references.length ? '产品下的实施资料仅供引用，可进入项目查阅。' : ''}</div>
           <div class="seg">
             <button class="${roleTab === 'key' ? 'active' : ''}" data-cr="key">核心关键文档 (3)</button>
             <button class="${roleTab === 'noise' ? 'active' : ''}" data-cr="noise">已过滤低价值噪音 (2)</button>
-            <button class="${roleTab === 'all' ? 'active' : ''}" data-cr="all">全部 (5)</button>
+            ${references.length ? `<button class="${roleTab === 'project' ? 'active' : ''}" data-cr="project">项目引用 (${references.length})</button>` : ''}
+            <button class="${roleTab === 'all' ? 'active' : ''}" data-cr="all">全部 (${catalog.length})</button>
           </div>
           <div class="stack" style="gap:7px;">
-            ${shown.map(f => `
+            ${shown.map(f => f.role === 'project' ? `
+              <div class="sub-panel between">
+                <strong>${f.path}</strong><span>${f.reason} · 不提取到产品层</span>
+                ${f.projectId ? `<button class="btn-ghost" data-goto-project="${f.projectId}">进入项目</button>` : ''}
+                <button class="btn-ghost" data-locate-demo="${f.path}">定位原件</button>
+              </div>` : `
               <label class="sub-panel" style="flex-direction:row;align-items:center;gap:10px;cursor:pointer;">
                 <input type="checkbox" data-cf="${f.id}" ${f.checked ? 'checked' : ''} style="width:15px;height:15px;accent-color:var(--brand);" />
                 <div style="flex:1;min-width:0;">
@@ -4050,6 +4070,10 @@
           <span class="ct-sub">已勾选 <b>${selCnt}</b> 份核心文档（可最小化至右下角实时查看进度）</span>
           <div class="row"><button class="btn-ghost" id="mCan">稍后整理</button><button class="btn-primary" id="mOk" ${selCnt === 0 ? 'disabled' : ''}>✦ 开始 AI 自动归纳 (${selCnt} 份)</button></div>
         `);
+        $$('[data-goto-project]').forEach(b => b.onclick = () => {
+          closeModal(); STATE.view='projects'; STATE.activeProjectId=b.dataset.gotoProject; render()
+        })
+        $$('[data-locate-demo]').forEach(b => b.onclick = () => showToast('原件路径 '+src.rootPath+'/'+b.dataset.locateDemo))
         $$('[data-cr]').forEach(b => b.addEventListener('click', () => { roleTab = b.dataset.cr; draw(); }));
         $$('[data-cf]').forEach(c => c.addEventListener('change', () => {
           const item = catalog.find(x => x.id === c.dataset.cf);
@@ -4057,34 +4081,62 @@
         }));
         $('#mCan').addEventListener('click', closeModal);
         $('#mOk').addEventListener('click', () => {
-          const picked = catalog.filter(x => x.checked);
+          const picked = catalog.filter(x => x.role !== 'project' && x.checked);
           closeModal();
           STATE.activeJob = {
             label: 'AI 知识自动归纳', sourceName: src?.name || '本地目录',
             current: 0, total: picked.length, status: 'running', panelOpen: true, logs: []
           };
           renderJobWidget();
+          const job = STATE.activeJob
+          const counts = { created:0, duplicate:0, conflicts:0 }
+          const seen = STATE.processedDemoFiles ||= new Set()
+          const scope = src.productId || src.projectId || src.id
           picked.forEach((f, idx) => {
             setTimeout(() => {
-              if (!STATE.activeJob) return;
-              STATE.activeJob.current = idx + 1;
-              STATE.activeJob.logs.push(`[${idx + 1}/${picked.length}] ${f.path} → 自动归纳 1 张卡片直接入库`);
-              if (idx === picked.length - 1) {
-                STATE.activeJob.status = 'done';
-                STATE.cards.unshift({
-                  id: 'c-' + Date.now(), tier: src?.tier || 'project', projectId: src?.projectId || 'p1', productId: null,
-                  cardType: '关键决策', title: `${f.path.split('/').pop().replace(/\.\w+$/, '')} · 核心归纳`,
-                  content: '由模型工作流自动归纳生成并直接入库，无口径冲突无需人工逐条复核。',
-                  originLabel: f.path, versionLabel: 'AI 自动归纳', usedCount: 0
-                });
-                recordAction(`完成 ${picked.length} 份核心文档 AI 自动归纳`);
-                render();
-                showToast(`AI 自动归纳完成：${picked.length} 份文档已直接入库`);
+              if (STATE.activeJob !== job) return
+              const title = '订货上限'
+              const key = scope + '/' + f.id
+              const content = f.id === 'f3' ? '订货上限为20箱。' : '订货上限为10箱。'
+              const existing = STATE.cards.find(c => c.demoScope === scope && c.title === title)
+              job.current = idx + 1
+              let result
+              if (f.role === 'noise') {
+                result = '无有效结果'
+              } else if (seen.has(key) || existing?.content === content) {
+                counts.duplicate++
+                if (!seen.has(key) && existing) existing.originLabel += ' · ' + f.path
+                result = seen.has(key) ? '重复 · 复用已有提炼记录' : '重复 · 相同正文，已关联到「订货上限」'
               } else {
-                renderJobWidget();
+                const card = { id: 'c-'+Date.now(), tier:src.tier, projectId:src.projectId, productId:src.productId,
+                  cardType:'业务规则', demoScope:scope, title, content, originLabel:f.path, versionLabel:'AI 自动归纳', usedCount:0 }
+                if (!existing) {
+                  STATE.cards.unshift(card)
+                  counts.created++
+                  result = '新增 · '+content
+                } else {
+                  counts.conflicts++
+                  result = `冲突 · 旧版「${existing.content}」候选「${content}」`
+                  STATE.conflicts.unshift({ id:'cf-'+Date.now(), projectId:src.projectId, businessObject:title,
+                    oldCard:existing, newCard:card, aiAdvice:result+'。请核对生效时间与适用条件。' })
+                }
               }
-            }, (idx + 1) * 550);
-          });
+              seen.add(key)
+              job.logs.push(f.path+' → '+result)
+              if (idx === picked.length - 1) {
+                job.status = 'done'
+                job.panelOpen = false
+                const summary = `已处理 ${picked.length} 份 · 新增 ${counts.created} 张 · 重复 ${counts.duplicate} 条 · 冲突 ${counts.conflicts} 条`
+                STATE.lastIngestResult = { summary, logs:job.logs }
+                recordAction(summary)
+                STATE.view = 'knowledge'
+                STATE.kbSubTab = counts.conflicts ? 'review' : 'cards'
+                render()
+                showToast(summary)
+              }
+              renderJobWidget()
+            }, (idx + 1) * 550)
+          })
         });
       };
       draw();
@@ -4207,7 +4259,7 @@
           <div class="notice brand stack" style="gap:4px;">
             <strong>产品标准层 ${prodCnt} 张 · 项目客户层 ${projCnt} 张</strong>
             <span>按产品和项目分别脱敏，交给知识提炼模型筛选可复用的方法、步骤和经验，原卡片保持不变。</span>
-            <span>请检查标题与正文，去除客户信息及专属约定后确认入库。</span>
+            <span>请去除客户信息及专属约定后确认入库。重复结论会跳过，冲突将提交裁决。</span>
           </div>
           <div class="between wrap">
             <strong>已处理 ${job.completed} / ${job.batches} 批 · 提炼 ${job.items.length} 条</strong>
@@ -4344,7 +4396,7 @@
         {
           title: '3. 挂载本地目录，AI 自动梳理关键文档与知识',
           done: STATE.sources.length > 0 && STATE.cards.length > 0,
-          summary: '资料留在原目录不搬家，两阶段防噪音治理：自动归纳直接入库，仅口径冲突邀您人工裁决。',
+          summary: '资料留在原目录不搬家，实施资料仅供引用，重复内容复用，规则冲突提交裁决。',
           points: ['自动识别蓝图/详设/规格书等关键文档，过滤 CSV 噪音', '开源引擎原生预览 Word / PDF / Excel / MD / PPT', '后台进度胶囊固定于右下角，可随时展开查看实时日志'],
           cta: '立即挂载本地目录 →',
           run: () => { closeModal(); openFolderScanModal(); }

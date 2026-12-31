@@ -714,7 +714,7 @@ const PromoteModal: React.FC = () => {
   if (modal.type !== 'promote' || !preview) return null
 
   const confirm = async () => {
-    const result = await invoke(IPC_CHANNELS.KB_CONFIRM_PROMOTE, {
+    const result = await invoke<{ status: string }>(IPC_CHANNELS.KB_CONFIRM_PROMOTE, {
       sourceCardId: preview.sourceCard.id,
       title,
       content
@@ -722,7 +722,7 @@ const PromoteModal: React.FC = () => {
     if (!result) return
     await bootstrap()
     closeModal()
-    toast('已通过脱敏复核，成功沉淀至「个人通用层」跨项目复用')
+    toast(result.status === 'pending_review' ? '与个人知识有冲突，请前往知识冲突裁决' : '已通过脱敏复核，成功沉淀至「个人通用层」跨项目复用')
   }
 
   return (

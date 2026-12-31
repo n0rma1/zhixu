@@ -7,7 +7,7 @@ export function isLinkedSource(project: Project, source: DataSource) {
 
 // Only product workspaces manage the linked baseline alongside their own project cards.
 export function isWorkspaceCard(project: Project, card: KnowledgeCard) {
-  if (card.status !== 'active') return false
+  if (card.status !== 'active' || card.projectReference) return false
   if (card.tier === 'project') return card.projectId === project.id
   return project.line === '产品' && !!project.productId &&
     card.tier === 'product' && card.productId === project.productId

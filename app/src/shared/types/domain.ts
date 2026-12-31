@@ -97,7 +97,26 @@ export interface DataSource {
 
 export type FileDocRole = 'key' | 'reference' | 'noise'
 
+export interface ProjectReference {
+  projectId: string | null
+  name: string
+}
+
+export interface ExtractionReport {
+  usedLlmFiles: number
+  skippedLowSignal: number
+  providerName?: string
+  lastLlmError?: string
+  processedFiles: number
+  createdCards: number
+  detectedConflicts: number
+  duplicateCards: number
+  skippedProjectFiles: number
+  decisions: { kind: 'duplicate' | 'conflict'; file: string; title: string; reason: string }[]
+}
+
 export interface CatalogedFile {
+  projectReference?: ProjectReference
   id: string
   sourceId: string
   relPath: string
@@ -174,6 +193,7 @@ export interface PreviewScanResult {
 }
 
 export interface KnowledgeCard {
+  projectReference?: ProjectReference
   id: string
   tier: KnowledgeTier
   productId: string | null
