@@ -44,7 +44,7 @@ export type ModalState =
   | { type: 'newProject' }
   | { type: 'folderScan'; projectId?: string }
   | { type: 'curateSource'; sourceId: string }
-  | { type: 'extractPersonal'; cardIds: string[] }
+  | { type: 'extractPersonal' }
   | { type: 'promote'; cardId: string }
   | { type: 'confirmCard'; cardId: string }
   | { type: 'batchConfirmCards'; cardIds: string[] }

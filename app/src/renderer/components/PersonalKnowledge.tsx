@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
-import { Check, Loader2, Sparkles, X } from 'lucide-react'
+import { useState } from 'react'
+import { Check, ChevronDown, Loader2, Sparkles, X } from 'lucide-react'
 import { IPC_CHANNELS } from '@shared/ipc/channels'
-import { eligibleSource, extractionBatches } from '@shared/personal-knowledge'
+import { eligibleSource } from '@shared/personal-knowledge'
 import type { KnowledgeCard, PersonalKnowledgeDraft } from '@shared/types/domain'
+import { usePersonalExtraction, type Candidate } from '../stores/personalExtraction'
 import { useAppStore } from '../stores/appStore'
 
 export function ExtractPersonalButton({ visible, selected }: {
@@ -10,78 +11,55 @@ export function ExtractPersonalButton({ visible, selected }: {
   selected: Set<string>
 }) {
   const { cards, setModal } = useAppStore()
+  const hasJob = usePersonalExtraction((state) => !!state.job)
+  const prepare = usePersonalExtraction((state) => state.prepare)
   if (!visible.some((card) => card.tier !== 'personal')) return null
   const promoted = new Set(cards.filter((c) => c.tier === 'personal').map((c) => c.promotedFromCardId))
-  const cardIds = visible.filter((card) =>
+  const sources = visible.filter((card) =>
     (!selected.size || selected.has(card.id)) && eligibleSource(card) && !promoted.has(card.id)
-  ).map((card) => card.id)
+  )
 
   return (
     <button
       className="btn purple xs"
-      disabled={!cardIds.length}
-      title="默认抽取当前列表，勾选后只抽取列表内已选卡片。跳过待确认项和已沉淀的卡片。"
-      onClick={() => setModal({ type: 'extractPersonal', cardIds })}
+      disabled={!hasJob && !sources.length}
+      title={hasJob ? '打开当前抽取任务' : '默认抽取当前列表，勾选后只抽取列表内已选卡片。跳过待确认项和已沉淀的卡片。'}
+      onClick={() => {
+        prepare(sources)
+        setModal({ type: 'extractPersonal' })
+      }}
     >
-      <Sparkles size={13} /> AI 抽取个人知识（{cardIds.length}）
+      <Sparkles size={13} /> {hasJob ? '查看个人知识抽取任务' : `AI 抽取个人知识（${sources.length}）`}
     </button>
   )
 }
 
-type Candidate = PersonalKnowledgeDraft & { checked: boolean }
-
-export function PersonalKnowledgeModal({ cardIds }: { cardIds: string[] }) {
+export function PersonalKnowledgeModal() {
   const { cards, closeModal, invoke, bootstrap, toast } = useAppStore()
-  const [items, setItems] = useState<Candidate[]>([])
-  const [completed, setCompleted] = useState(0)
-  const [running, setRunning] = useState(false)
-  const [pausing, setPausing] = useState(false)
+  const { job, run, pause, dismiss, setItems } = usePersonalExtraction()
   const [saving, setSaving] = useState(false)
-  const [failed, setFailed] = useState(false)
-  const stopped = useRef(false)
-  useEffect(() => () => { stopped.current = true }, [])
+  if (!job) return null
 
-  const [sources] = useState(() => {
-    const ids = new Set(cardIds)
-    return cards.filter((c) => ids.has(c.id))
-  })
-  const batches = extractionBatches(sources)
+  const { sources, items, completed, batches, status } = job
+  const pausing = status === 'pausing'
+  const running = status === 'running' || pausing
+  const failed = status === 'failed'
+  const done = status === 'done'
   const selected = items.filter((item) => item.checked)
-  const done = completed === batches.length
   const productCount = sources.filter((c) => c.tier === 'product').length
 
-  const extract = async () => {
-    setFailed(false)
-    setRunning(true)
-    setPausing(false)
-    stopped.current = false
-    const seen = new Set([
-      ...cards.filter((c) => c.tier === 'personal').map((c) => c.content.trim()),
-      ...items.map((c) => c.content.trim())
-    ])
-    for (let i = completed; i < batches.length; i++) {
-      const result = await invoke<PersonalKnowledgeDraft[]>(IPC_CHANNELS.KB_EXTRACT_PERSONAL, {
-        cardIds: batches[i]
-      })
-      if (!result) {
-        setFailed(true)
-        break
-      }
-      const fresh: Candidate[] = []
-      for (const draft of result) {
-        if (seen.has(draft.content)) continue
-        seen.add(draft.content)
-        fresh.push({ ...draft, checked: true })
-      }
-      setItems((prev) => [...prev, ...fresh])
-      setCompleted(i + 1)
-      if (stopped.current) break
-    }
-    setRunning(false)
-  }
+  const extract = () => run(
+    (cardIds) => invoke<PersonalKnowledgeDraft[]>(IPC_CHANNELS.KB_EXTRACT_PERSONAL, { cardIds }),
+    cards.filter((c) => c.tier === 'personal')
+  )
 
   const edit = (id: string, patch: Partial<Candidate>) => {
-    setItems((prev) => prev.map((item) => item.sourceCardId === id ? { ...item, ...patch } : item))
+    setItems(items.map((item) => item.sourceCardId === id ? { ...item, ...patch } : item))
+  }
+
+  const finish = () => {
+    dismiss()
+    if (useAppStore.getState().modal.type === 'extractPersonal') closeModal()
   }
 
   const confirm = async () => {
@@ -89,7 +67,7 @@ export function PersonalKnowledgeModal({ cardIds }: { cardIds: string[] }) {
     const result = await invoke<{ created: number }>(IPC_CHANNELS.KB_CONFIRM_PERSONAL, { drafts: selected })
     if (result) {
       await bootstrap()
-      closeModal()
+      finish()
       toast(`已沉淀 ${result.created} 条个人知识，跳过 ${selected.length - result.created} 条重复内容`)
     } else {
       setSaving(false)
@@ -101,9 +79,15 @@ export function PersonalKnowledgeModal({ cardIds }: { cardIds: string[] }) {
       <div className="modal-box xl" role="dialog" aria-label="AI 抽取个人知识">
         <div className="m-head">
           <h2>AI 抽取个人知识</h2>
-          <button className="btn ghost sm" disabled={saving} onClick={closeModal} aria-label="关闭">
-            <X size={16} />
-          </button>
+          {status === 'ready' ? (
+            <button className="btn ghost sm" onClick={finish} aria-label="关闭">
+              <X size={16} />
+            </button>
+          ) : (
+            <button className="btn ghost sm" disabled={saving} onClick={closeModal} title="收起到右下角任务队列">
+              <ChevronDown size={16} /> 收起
+            </button>
+          )}
         </div>
         <div className="m-body stack">
           <div className="notice blue stack gap4">
@@ -144,17 +128,16 @@ export function PersonalKnowledgeModal({ cardIds }: { cardIds: string[] }) {
           })}
         </div>
         <div className="m-foot wrap">
-          <button className="btn" disabled={saving} onClick={closeModal}>取消</button>
+          <button className="btn" disabled={saving} onClick={finish}>
+            {running ? '取消抽取' : items.length ? '放弃结果' : done ? '关闭' : '取消'}
+          </button>
           {running ? (
             <>
               <span className="row gap6 subtle">
                 <Loader2 size={14} className="spin" /> 正在抽取第 {completed + 1} 批…
               </span>
               {completed + 1 < batches.length && (
-                <button className="btn soft" disabled={pausing} onClick={() => {
-                  stopped.current = true
-                  setPausing(true)
-                }}>
+                <button className="btn soft" disabled={pausing} onClick={pause}>
                   {pausing ? '将在本批结束后暂停' : '暂停'}
                 </button>
               )}

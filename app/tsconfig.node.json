@@ -24,6 +24,7 @@
     "src/main/**/*",
     "src/preload/**/*",
     "src/worker/**/*",
+    "src/renderer/stores/personalExtraction.ts",
     "tests/**/*"
   ]
 }

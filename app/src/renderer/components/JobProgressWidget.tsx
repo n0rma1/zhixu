@@ -1,16 +1,68 @@
 import React, { useEffect, useState } from 'react'
 import {
+  AlertCircle,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   FolderSearch,
   Loader2,
+  PauseCircle,
   Sparkles,
   X
 } from 'lucide-react'
 import { useAppStore } from '../stores/appStore'
+import { usePersonalExtraction } from '../stores/personalExtraction'
 
-export const JobProgressWidget: React.FC = () => {
+export const JobProgressWidget: React.FC = () => (
+  <div className="job-widget-wrap">
+    <SourceJob />
+    <PersonalExtractionPill />
+  </div>
+)
+
+function PersonalExtractionPill() {
+  const job = usePersonalExtraction((state) => state.job)
+  const { modal, setModal } = useAppStore()
+  if (!job || modal.type === 'extractPersonal') return null
+
+  const { completed, batches, status, items } = job
+  const done = status === 'done'
+  const progress = `${completed}/${batches.length} 批`
+  const labels = {
+    ready: '待开始',
+    running: `第 ${completed + 1}/${batches.length} 批`,
+    pausing: '即将暂停',
+    paused: `已暂停 · ${progress}`,
+    failed: `第 ${completed + 1} 批失败，待重试`,
+    done: items.length ? `${items.length} 条待确认` : '完成，无新增'
+  }
+  const Icon = {
+    ready: Sparkles,
+    running: Loader2,
+    pausing: Loader2,
+    paused: PauseCircle,
+    failed: AlertCircle,
+    done: CheckCircle2
+  }[status]
+
+  return (
+    <button
+      type="button"
+      className={`job-pill ${done ? 'done' : ''}`}
+      onClick={() => setModal({ type: 'extractPersonal' })}
+      title={`已处理 ${progress}，提炼 ${items.length} 条。点击展开抽取任务`}
+    >
+      <Icon size={14} className={Icon === Loader2 ? 'spin' : undefined} />
+      <span aria-live="polite">AI 抽取个人知识 · {labels[status]}</span>
+      <span className="job-pill-bar">
+        <i style={{ width: `${(completed / batches.length) * 100}%` }} />
+      </span>
+      <ChevronUp size={13} />
+    </button>
+  )
+}
+
+function SourceJob() {
   const { activeJob, sources, conflicts, toggleJobPanel, dismissJob, setModal, setPage, setKbTab } =
     useAppStore()
   const [, setTick] = useState(0)
@@ -32,7 +84,7 @@ export const JobProgressWidget: React.FC = () => {
   const jobLabel = isCurate ? 'AI 知识整理提炼' : '目录分级编目'
 
   return (
-    <div className="job-widget-wrap">
+    <>
       {activeJob.panelOpen && (
         <section className="job-panel">
           <div className="job-panel-head">
@@ -180,6 +232,6 @@ export const JobProgressWidget: React.FC = () => {
           </span>
         )}
       </button>
-    </div>
+    </>
   )
 }

@@ -44,7 +44,7 @@ export const ModalsRoot: React.FC = () => {
   if (modal.type === 'addProvider') return <AddProviderModal />
   if (modal.type === 'newProject') return <NewProjectModal />
   if (modal.type === 'folderScan') return <FolderScanModal />
-  if (modal.type === 'extractPersonal') return <PersonalKnowledgeModal cardIds={modal.cardIds} />
+  if (modal.type === 'extractPersonal') return <PersonalKnowledgeModal />
   if (modal.type === 'promote') return <PromoteModal />
   if (modal.type === 'export') return <ExportDeliverableModal />
   if (modal.type === 'planTask') return <PlanTaskModal />
