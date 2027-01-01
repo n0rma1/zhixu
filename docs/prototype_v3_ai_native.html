@@ -827,6 +827,7 @@
       hintBatchIdx: 0,
       sourceJobs: new Map(),
       personalExtractionJob: null,
+      classifyDemo: null,
       conflictMergeDrafts: {},
       conflictHistoryOpen: false,
       sheetOpen: false,
@@ -1476,8 +1477,10 @@
       }
 
       if (STATE.catalogJob) parts.push('<button class="job-pill" id="libResume">AI 智能整理 · ' + (STATE.catalogJob.status === 'done' ? '待确认' : STATE.catalogJob.status === 'running' ? '整理中' : '待开始') + ' ▴</button>')
+      if (STATE.classifyDemo && STATE.classifyDemo.minimized) parts.push('<button class="job-pill" id="rcResume" title="AI 重新分类预览已缩起，点击恢复弹窗">AI 重新分类 · 预览待确认 ▴</button>')
       wrap.innerHTML = parts.join('')
       $('#libResume')?.addEventListener('click',()=>libOrganize([]))
+      $('#rcResume')?.addEventListener('click',()=>{STATE.classifyDemo.minimized=false;renderJobWidget();openReclassifyModal()})
       const bind = (key, fn) => $$('[data-'+key+']',wrap).forEach(b => {
         const job=STATE.sourceJobs.get(b.getAttribute('data-'+key));
         b.onclick=()=>{if (job && STATE.sourceJobs.get(job.src.id)===job) fn(job)};
@@ -2628,18 +2631,10 @@
       `
     }
 
-    function bindKeyDocsEvents() {
-      $$('[data-kdcat]').forEach(b => b.addEventListener('click', () => { STATE.keyDocCatFilter = b.dataset.kdcat; render(); }))
-      $$('[data-kd-reclassify]').forEach(b => b.addEventListener('click', () => {
-        const proposals = [
-          { id: 'kd5', from: '需求规格', to: '详细设计', reason: '设计系统规范按正文判定为详细设计基线' },
-          { id: 'kd3', from: '项目计划', to: '会议纪要', reason: '访谈与评审结论记录，非排期表' },
-          { id: 'kd2', from: '项目计划', to: '手册与培训', reason: '名称含「计划」的产品分享，正文为演示讲解' }
-        ].filter(p => STATE.keyDocs.some(kd => kd.id === p.id && kd.category === p.from))
-        if (!proposals.length) return showToast('当前列表暂无可重分类的文档（手动修正过的不再参与）')
-        recordAction('发起 AI 重新分类（全量预览旧→新）')
-        openModal('AI 重新分类 · 模拟', `已处理 ${proposals.length} 个文档 · 预览旧 → 新`, `
-          <div class="notice">模型按路径、文件名与正文片段重新归类，覆盖规则引擎误判。手动改过的分类不会出现在此列表。可逐行改类别后应用。</div>
+    function openReclassifyModal() {
+      const proposals = STATE.classifyDemo.proposals
+      openModal('AI 重新分类 · 模拟', `已处理 ${proposals.length} 个文档 · 预览旧 → 新`, `
+          <div class="notice">模型按路径、文件名与正文片段重新归类，覆盖规则引擎误判。手动改过的分类不会出现在此列表。可逐行改类别后应用；点击弹窗外区域或「✕」可缩起至右下角任务队列，分类继续、随时点胶囊恢复。</div>
           <div class="stack" style="gap:6px;">
             ${proposals.map((p, i) => `<div class="sub-panel" style="flex-direction:row;align-items:center;gap:8px;flex-wrap:wrap;">
               <input type="checkbox" id="rcChk${i}" checked/>
@@ -2651,17 +2646,33 @@
           </div>`, `
           <button class="btn-ghost" id="mCan">取消</button>
           <button class="btn-primary" id="mOk">应用所选分类</button>`, true)
-        $('#mCan').onclick = closeModal
-        $('#mOk').onclick = () => {
-          let updated = 0
-          proposals.forEach((p, i) => {
-            if (!$(`#rcChk${i}`)?.checked) return
-            const kd = STATE.keyDocs.find(x => x.id === p.id)
-            if (kd) { kd.category = p.to; updated++ }
-          })
-          closeModal(); render()
-          showToast(updated ? `已更新 ${updated} 个文档的分类` : '未选择任何分类建议')
-        }
+      $('#mCan').onclick = () => { STATE.classifyDemo = null; closeModal(); renderJobWidget() }
+      $('#mOk').onclick = () => {
+        let updated = 0
+        proposals.forEach((p, i) => {
+          if (!$(`#rcChk${i}`)?.checked) return
+          const kd = STATE.keyDocs.find(x => x.id === p.id)
+          if (kd) { kd.category = p.to; updated++ }
+        })
+        STATE.classifyDemo = null
+        closeModal(); renderJobWidget(); render()
+        showToast(updated ? `已更新 ${updated} 个文档的分类` : '未选择任何分类建议')
+      }
+    }
+
+    function bindKeyDocsEvents() {
+      $$('[data-kdcat]').forEach(b => b.addEventListener('click', () => { STATE.keyDocCatFilter = b.dataset.kdcat; render(); }))
+      $$('[data-kd-reclassify]').forEach(b => b.addEventListener('click', () => {
+        const proposals = [
+          { id: 'kd5', from: '需求规格', to: '详细设计', reason: '设计系统规范按正文判定为详细设计基线' },
+          { id: 'kd3', from: '项目计划', to: '会议纪要', reason: '访谈与评审结论记录，非排期表' },
+          { id: 'kd2', from: '项目计划', to: '手册与培训', reason: '名称含「计划」的产品分享，正文为演示讲解' }
+        ].filter(p => STATE.keyDocs.some(kd => kd.id === p.id && kd.category === p.from))
+        if (!proposals.length) return showToast('当前列表暂无可重分类的文档（手动修正过的不再参与）')
+        recordAction('发起 AI 重新分类（全量预览旧→新）')
+        STATE.classifyDemo = { proposals, minimized: false }
+        renderJobWidget()
+        openReclassifyModal()
       }))
       $$('[data-kd-plan]').forEach(b => b.addEventListener('click', () => {
         const kd = STATE.keyDocs.find(x => x.id === b.dataset.kdPlan)
@@ -3572,6 +3583,9 @@
     }
     function closeModal() {
       if ($('#archiveDemo') && STATE.archiveJob && sourceBusy(STATE.archiveJob)) STATE.archiveJob.archive.minimized=true;
+      // AI 任务弹窗被「✕」或点击弹窗外区域关闭时 = 缩起至右下角任务队列（取消/应用类按钮会先清空任务状态，不会走到这里）。
+      if (STATE.classifyDemo && $('#modalMask').classList.contains('open')) STATE.classifyDemo.minimized=true;
+      if (STATE.personalExtractionJob && $('#peCancel') && $('#modalMask').classList.contains('open')) STATE.personalExtractionJob.minimized=true;
       $('#modalMask').classList.remove('open');renderJobWidget();
     }
 
