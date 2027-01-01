@@ -23,7 +23,7 @@ import type {
   PreviewSheetData,
   PreviewSlideData
 } from '@shared/types/domain'
-import { resolveMarkdownAssetUrl } from '../lib/docasset-url'
+import { resolveMarkdownAssetUrl } from '@shared/docasset-url'
 import { renderPptxRich, type PptxRichViewer } from './pptx/pptxPreviewAdapter'
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl

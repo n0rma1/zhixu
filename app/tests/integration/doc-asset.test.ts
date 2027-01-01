@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { resolveDocAssetRequest } from '../../src/main/doc-asset'
-import { resolveMarkdownAssetUrl } from '../../src/renderer/lib/docasset-url'
+import { resolveMarkdownAssetUrl } from '../../src/shared/docasset-url'
 
 describe('resolveDocAssetRequest', () => {
   const roots = ['/data/产品资料']
