@@ -22,6 +22,7 @@ import type {
   DeliverableContent,
   DeliverableStatus,
   ExportFormat,
+  FileDocRole,
   GlobalSearchResult,
   KnowledgeCardType,
   KnowledgeTier,
@@ -314,6 +315,26 @@ export class ZhixuCoreService {
           sourceId: typeof p.sourceId === 'string' && p.sourceId ? p.sourceId : undefined,
           includeReference: Boolean(p.includeReference)
         })
+      case IPC_CHANNELS.SOURCE_LIST_DEMOTED_DOCS:
+        return this.repos.kb.listDemotedDocuments({
+          projectId: typeof p.projectId === 'string' && p.projectId ? p.projectId : undefined,
+          sourceId: typeof p.sourceId === 'string' && p.sourceId ? p.sourceId : undefined
+        })
+      case IPC_CHANNELS.SOURCE_UPDATE_FILE_ROLE: {
+        const rawFileIds = Array.isArray(p.rawFileIds)
+          ? (p.rawFileIds as unknown[]).filter((x): x is string => typeof x === 'string')
+          : []
+        const docRole = p.docRole as FileDocRole
+        if (!rawFileIds.length) throw new Error('请选择需要调整的文档')
+        if (docRole !== 'key' && docRole !== 'reference' && docRole !== 'noise') throw new Error('无效的文档角色')
+        const result = this.repos.kb.updateDocRoles({ rawFileIds, docRole, archiveCards: p.archiveCards === true })
+        this.repos.settings.logAudit('source:updateFileRole', 'raw_file', null, {
+          docRole,
+          files: rawFileIds.length,
+          archivedCards: result.archivedCards
+        })
+        return result
+      }
       case IPC_CHANNELS.SOURCE_GET_FILE_CONTENT: {
         const rawFileId = String(p.rawFileId || '')
         const file = this.repos.kb.getCatalogedFileById(rawFileId)

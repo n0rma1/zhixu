@@ -58,6 +58,8 @@ export const IPC_CHANNELS = {
   SOURCE_LIST: 'source:list',
   SOURCE_LIST_FILES: 'source:listFiles',
   SOURCE_LIST_KEY_DOCS: 'source:listKeyDocs',
+  SOURCE_LIST_DEMOTED_DOCS: 'source:listDemotedDocs',
+  SOURCE_UPDATE_FILE_ROLE: 'source:updateFileRole',
   SOURCE_GET_FILE_CONTENT: 'source:getFileContent',
   SOURCE_CURATE_FILES: 'source:curateFiles',
   SOURCE_SYNC_NOW: 'source:syncNow',

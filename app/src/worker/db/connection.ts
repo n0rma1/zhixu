@@ -1,5 +1,6 @@
 import { migrateSkipArchived } from './migrations/011_skip_archived'
 import { migrateDocCategory } from './migrations/012_doc_category'
+import { migrateDocRoleLocked } from './migrations/013_doc_role_locked'
 import { migrateSourceExclusions } from './migrations/010_source_exclusions'
 import { ARCHIVE_SQL } from './migrations/009_archive'
 import { PRESENTATIONS_SQL } from './migrations/008_presentations'
@@ -143,4 +144,5 @@ export function runMigrations(db: Database.Database): void {
   })()
   db.transaction(() => { if (!db.prepare('SELECT 1 FROM schema_migrations WHERE version = 11').get()) migrateSkipArchived(db) })()
   db.transaction(() => { if (!db.prepare('SELECT 1 FROM schema_migrations WHERE version = 12').get()) migrateDocCategory(db) })()
+  db.transaction(() => { if (!db.prepare('SELECT 1 FROM schema_migrations WHERE version = 13').get()) migrateDocRoleLocked(db) })()
 }
