@@ -178,11 +178,49 @@ async function buildSpreadsheetPreview(absPath: string, ext: string): Promise<Do
   return { kind: 'spreadsheet', sheets }
 }
 
+/**
+ * Lightweight row reader for consumers that only need cell text (plan-task
+ * extraction). Reuses the spreadsheet preview's ExcelJS / CSV decoding.
+ */
+export async function readSpreadsheetRows(
+  absPath: string,
+  ext: string,
+  maxRows = 120,
+  maxCols = 30
+): Promise<Array<{ name: string; rows: string[][]; totalRows: number }>> {
+  if (ext === '.csv') {
+    const raw = decodeTextBufferSmart(fs.readFileSync(absPath))
+    const lines = raw.split(/\r?\n/).filter((l) => l.length > 0)
+    return [
+      {
+        name: path.basename(absPath),
+        rows: lines.slice(0, maxRows).map((l) => parseCsvLine(l).slice(0, maxCols)),
+        totalRows: lines.length
+      }
+    ]
+  }
+  const wb = new ExcelJS.Workbook()
+  await wb.xlsx.readFile(absPath)
+  const sheets: Array<{ name: string; rows: string[][]; totalRows: number }> = []
+  wb.eachSheet((sheet) => {
+    const rows: string[][] = []
+    const rowCount = Math.min(sheet.rowCount || 0, maxRows)
+    for (let r = 1; r <= rowCount; r++) {
+      const row = sheet.getRow(r)
+      const vals: string[] = []
+      const colLimit = Math.max(Math.min(sheet.columnCount || 0, maxCols), Math.min(row.cellCount || 0, maxCols))
+      for (let c = 1; c <= colLimit; c++) vals.push(formatExcelCellValue(row.getCell(c).value))
+      rows.push(vals)
+    }
+    sheets.push({ name: sheet.name, rows, totalRows: sheet.rowCount || 0 })
+  })
+  return sheets
+}
+
 export async function buildDocumentRichPreview(
   absPath: string,
   indexed: { originAnchor: string; content: string }[] = []
-): Promise<DocumentRichPreview> {
-  if (!absPath || !fs.existsSync(absPath)) {
+): Promise<DocumentRichPreview> {  if (!absPath || !fs.existsSync(absPath)) {
     return {
       kind: 'fallback',
       reason: '原文件已移动或删除，当前仅展示已索引的文本切片。'

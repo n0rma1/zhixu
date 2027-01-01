@@ -1,4 +1,6 @@
 import fs from 'fs'
+import path from 'node:path'
+import { buildIgnoreFilter } from './source-exclusions'
 import chokidar, { type FSWatcher } from 'chokidar'
 import type { DataSource } from '../../shared/types/domain'
 
@@ -20,8 +22,15 @@ export class SourceWatcherManager {
     if (source.watchMode !== 'realtime') return
     if (!fs.existsSync(source.rootPath)) return
 
+    const filter = buildIgnoreFilter(source.excludeRules, source.skipArchived)
+    const ignored = (filePath: string, stats?: fs.Stats) => {
+      const relative = path.relative(source.rootPath, filePath).split(path.sep).join('/')
+      if (!relative) return false
+      if (relative === '..' || relative.startsWith('../') || path.isAbsolute(relative)) return true
+      return filter.ignores(stats?.isDirectory() ? relative + '/' : relative)
+    }
     const watcher = chokidar.watch(source.rootPath, {
-      ignored: /(^|[/\\])\..|node_modules|dist|build|~\$/,
+      ignored,
       persistent: true,
       ignoreInitial: true,
       depth: source.recursive ? undefined : 0,
@@ -32,6 +41,7 @@ export class SourceWatcherManager {
     })
 
     const enqueue = (filePath: string) => {
+      if (ignored(filePath)) return
       const set = this.pendingPaths.get(source.id) || new Set<string>()
       set.add(filePath)
       this.pendingPaths.set(source.id, set)
@@ -54,13 +64,17 @@ export class SourceWatcherManager {
     this.watchers.set(source.id, watcher)
   }
 
-  unwatchSource(sourceId: string): void {
+  clearPending(sourceId: string): void {
     const timer = this.timers.get(sourceId)
     if (timer) {
       clearTimeout(timer)
       this.timers.delete(sourceId)
     }
     this.pendingPaths.delete(sourceId)
+  }
+
+  unwatchSource(sourceId: string): void {
+    this.clearPending(sourceId)
     const watcher = this.watchers.get(sourceId)
     if (watcher) {
       watcher.close().catch(() => {})

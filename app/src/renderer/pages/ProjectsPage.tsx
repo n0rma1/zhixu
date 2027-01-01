@@ -13,6 +13,7 @@ import type { KnowledgeTier, Project } from '@shared/types/domain'
 import heroMountain from '../assets/hero_mountain.png'
 import { KnowledgeLibrary } from '../components/KnowledgeLibrary'
 import { KeyDocsPanel } from '../components/KeyDocsPanel'
+import { SourceActions } from '../components/CancelJobButton'
 import { useArchive } from '../stores/archive'
 import { useAppStore } from '../stores/appStore'
 
@@ -301,17 +302,17 @@ export const ProjectDetailPage: React.FC = () => {
                   {s.stats.code ? ` · 代码 ${s.stats.code}` : ''}
                 </span>
               </div>
-              <div className="row gap6">
+              <SourceActions sourceId={s.id}>{running => <>
                 <button
                   className="btn soft xs"
                   onClick={() => s.mixed ? useArchive.getState().open(s.id) : setModal({ type: 'curateSource', sourceId: s.id })}
                 >
                   <Sparkles size={12} /> 整理提炼
                 </button>
-                <button className="btn xs" onClick={() => s.mixed ? useArchive.getState().open(s.id,{action:'scan'}) : resync(s.id)}>
+                <button className="btn xs" disabled={running} onClick={() => s.mixed ? useArchive.getState().open(s.id,{action:'scan'}) : resync(s.id)}>
                   <RefreshCw size={12} /> 同步
                 </button>
-              </div>
+              </>}</SourceActions>
             </div>
           ))}
         </div>

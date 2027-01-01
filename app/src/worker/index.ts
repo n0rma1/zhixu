@@ -1,5 +1,6 @@
 import type { MessagePortMain } from 'electron'
 import { ZhixuCoreService } from './core-service'
+import { SourceJobCancelled } from './ingestion/source-jobs'
 
 interface WorkerRpcRequest {
   type: 'rpc'
@@ -74,7 +75,7 @@ process.parentPort.on('message', (event) => {
             type: 'rpc-reply',
             reqId: msg.reqId,
             ok: false,
-            code: 'INTERNAL_ERROR',
+            code: err instanceof SourceJobCancelled ? err.code : 'INTERNAL_ERROR',
             message
           })
         }

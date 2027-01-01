@@ -1,6 +1,8 @@
+import { DEFAULT_EXCLUDE_RULES } from '../../../shared/source-exclusions'
 import fs from 'node:fs'
 import { scopeOf, type Placement } from '../../../shared/knowledge-library'
 import { productBoundary } from '../project-boundary'
+import { buildIgnoreFilter } from '../../ingestion/source-exclusions'
 import type Database from 'better-sqlite3'
 import type {
   CatalogedFile,
@@ -113,6 +115,7 @@ export class KnowledgeRepository {
     recursive?: boolean
     includeExts?: string[]
     excludeRules?: string
+    skipArchived?: boolean
     watchMode?: WatchMode
     autoApproveThreshold?: number | null
     stats?: SourceStats
@@ -137,8 +140,8 @@ export class KnowledgeRepository {
       .prepare(
         `INSERT INTO data_sources
          (id, name, root_path, tier, product_id, project_id, recursive, include_exts_json,
-          exclude_rules, watch_mode, auto_approve_threshold, status, stats_json, last_sync_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          exclude_rules, skip_archived, watch_mode, auto_approve_threshold, status, stats_json, last_sync_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         id,
@@ -151,7 +154,8 @@ export class KnowledgeRepository {
         JSON.stringify(
           input.includeExts ?? ['docx', 'xlsx', 'xls', 'csv', 'pdf', 'md', 'txt', 'code', 'pptx', 'ppt']
         ),
-        input.excludeRules ?? 'node_modules/, .git/, ~$*, .DS_Store, dist/, build/',
+        input.excludeRules ?? DEFAULT_EXCLUDE_RULES,
+        input.skipArchived === false ? 0 : 1,
         input.watchMode ?? 'realtime',
         input.autoApproveThreshold ?? null,
         input.status ?? 'idle',
@@ -160,6 +164,13 @@ export class KnowledgeRepository {
         ts,
         ts
       )
+    return this.getSource(id)!
+  }
+
+  setSkipArchived(id: string, skipArchived: boolean): DataSource {
+    const result = this.db.prepare('UPDATE data_sources SET skip_archived=?, updated_at=? WHERE id=?')
+      .run(Number(skipArchived), nowIso(), id)
+    if (!result.changes) throw new Error('资料源不存在')
     return this.getSource(id)!
   }
 
@@ -239,9 +250,14 @@ export class KnowledgeRepository {
     }))
   }
 
-  private catalogEntries(rows: Record<string, unknown>[]) {
-    const match = productBoundary(this.listSources())
-    return rows.map(row => {
+  private catalogEntries(rows: Record<string, unknown>[], includeHistorical = false) {
+    const sources = this.listSources()
+    const match = productBoundary(sources)
+    // Exclusions can change without another scan. Keep old card anchors readable
+    // while omitting excluded files from the catalog and key document lists.
+    const filters = new Map(sources.map(s => [s.id, buildIgnoreFilter(s.excludeRules, s.skipArchived)]))
+    return rows.filter(row => includeHistorical ||
+      !filters.get(String(row.source_id))?.ignores(String(row.rel_path))).map(row => {
       const f = this.mapCatalogedRow(row)
       const projectReference = match(f.sourceId, f.absPath, f.relPath)
       return projectReference ? { ...f, projectReference } : f
@@ -301,7 +317,7 @@ export class KnowledgeRepository {
          WHERE rf.id = ?`
       )
       .get(rawFileId) as Record<string, unknown> | undefined
-    return row ? this.catalogEntries([row])[0] : null
+    return row ? this.catalogEntries([row], true)[0] : null
   }
 
   // A saved link or a focused Q&A session can outlive a scan, reassignment or nested mount.
@@ -389,6 +405,8 @@ export class KnowledgeRepository {
   private mapCatalogedRow(r: Record<string, unknown>): CatalogedFile {
     const relPath = String(r.rel_path)
     const docReason = String(r.doc_reason ?? '')
+    const storedCategory = String(r.doc_category ?? '')
+    const method = String(r.doc_category_method ?? '')
     return {
       id: String(r.id),
       sourceId: String(r.source_id),
@@ -404,11 +422,42 @@ export class KnowledgeRepository {
       docReason,
       curated: Boolean(r.curated),
       cardCount: Number(r.card_count ?? 0),
-      docCategory: classifyDocumentCategory(relPath, docReason),
+      // An empty stored value keeps the on-the-fly rule fallback, so legacy
+      // rows and existing snapshots behave exactly as before this column.
+      docCategory: storedCategory || classifyDocumentCategory(relPath, docReason),
+      ...(method ? { docCategoryMethod: method as 'rule' | 'ai' | 'manual' } : {}),
       ...(r.owner ? { owner: String(r.owner) } : {}),
       sourceName: r.source_name ? String(r.source_name) : undefined,
       projectId: r.source_project_id ? String(r.source_project_id) : null
     }
+  }
+
+  /**
+   * Persists a document business-role classification. Scan-time AI results may
+   * only fill rows without a stored category; AI-confirmed or manually adjusted
+   * rows are never silently overwritten here (use applyDocCategories for that).
+   */
+  setDocCategory(rawFileId: string, category: string, method: 'rule' | 'ai'): void {
+    this.db
+      .prepare(
+        `UPDATE raw_files SET doc_category=?, doc_category_method=?
+         WHERE id=? AND doc_category_method NOT IN ('ai','manual') AND doc_category_confirmed=0`
+      )
+      .run(category, method, rawFileId)
+  }
+
+  /** Applies confirmed proposals (AI batch confirmed by the user, or manual edits). */
+  applyDocCategories(items: Array<{ id: string; category: string; method: 'ai' | 'manual' }>): number {
+    let updated = 0
+    this.db.transaction(() => {
+      for (const item of items) {
+        const res = this.db
+          .prepare('UPDATE raw_files SET doc_category=?, doc_category_method=?, doc_category_confirmed=1 WHERE id=?')
+          .run(item.category, item.method, item.id)
+        updated += Number(res.changes)
+      }
+    })()
+    return updated
   }
 
   markRawFileCurated(rawFileId: string, curated = true): void {
@@ -435,11 +484,23 @@ export class KnowledgeRepository {
     curated?: boolean
   }): string {
     const existing = this.db
-      .prepare('SELECT id, curated, sha256 FROM raw_files WHERE source_id = ? AND rel_path = ?')
-      .get(input.sourceId, input.relPath) as { id: string; curated: number; sha256: string } | undefined
+      .prepare(
+        'SELECT id, curated, sha256, doc_category, doc_category_method, doc_category_confirmed FROM raw_files WHERE source_id = ? AND rel_path = ?'
+      )
+      .get(input.sourceId, input.relPath) as {
+      id: string
+      curated: number
+      sha256: string
+      doc_category: string
+      doc_category_method: string
+      doc_category_confirmed: number
+    } | undefined
 
     const id = existing?.id || input.id || genId('rf')
     const ts = nowIso()
+    // Content changed means the business role may have changed too. Reset the
+    // stored classification so scan-time AI (or rules) can re-classify it.
+    const shaChanged = Boolean(existing && existing.sha256 !== input.sha256)
 
     if (existing) {
       this.db
@@ -447,7 +508,8 @@ export class KnowledgeRepository {
           `UPDATE raw_files
            SET abs_path = ?, ext = ?, file_size = ?, mtime_ms = ?, sha256 = ?,
                parser_version = ?, parse_status = ?, error_msg = ?, is_removed = 0,
-               doc_role = ?, importance_score = ?, doc_reason = ?, curated = ?, last_parsed_at = ?
+               doc_role = ?, importance_score = ?, doc_reason = ?, curated = ?, last_parsed_at = ?,
+               doc_category = ?, doc_category_method = ?, doc_category_confirmed = ?
            WHERE id = ?`
         )
         .run(
@@ -464,6 +526,9 @@ export class KnowledgeRepository {
           input.docReason ?? '',
           input.curated !== undefined ? (input.curated ? 1 : 0) : existing.sha256 === input.sha256 ? existing.curated : 0,
           ts,
+          shaChanged ? '' : existing.doc_category,
+          shaChanged ? '' : existing.doc_category_method,
+          shaChanged ? 0 : existing.doc_category_confirmed,
           id
         )
     } else {
@@ -1186,6 +1251,7 @@ export class KnowledgeRepository {
       recursive: Boolean(r.recursive),
       includeExts: safeJsonParse<string[]>(String(r.include_exts_json), []),
       excludeRules: String(r.exclude_rules),
+      skipArchived: Boolean(r.skip_archived),
       watchMode: r.watch_mode as WatchMode,
       autoApproveThreshold:
         r.auto_approve_threshold !== null && r.auto_approve_threshold !== undefined

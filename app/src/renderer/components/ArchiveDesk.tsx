@@ -6,6 +6,8 @@ import {
 import type { ArchiveReport, ArchiveRow, ArchiveSettings, Assignment, SpaceDraft } from '@shared/archive'
 import type { Product, Project } from '@shared/types/domain'
 import { DEFAULT_STAGES_BY_LINE } from '@shared/constants/playbooks'
+import { CancelJobButton } from './CancelJobButton'
+import { isCancelling, useRunningJob } from '../stores/sourceJobs'
 import { useArchive } from '../stores/archive'
 import { useAppStore } from '../stores/appStore'
 import '../styles/archive-desk.css'
@@ -54,6 +56,7 @@ let minimized: { sourceId: string; report: ArchiveReport; state: State } | undef
 function status(row: ArchiveRow) {
   if (row.external) return '独立挂载'
   if (row.issue) return '异常'
+  if (!row.revision) return '待扫描'
   if (row.review) return '需重新确认'
   if (row.owner) return '已归档'
   return tabs[row.kind]
@@ -182,6 +185,7 @@ function Group({ rows, copies, names, selected, onToggle, edit }: GroupProps) {
           </div>
         </details>
         {r.locked && <Lock size={13} aria-label="已锁定" />}
+        {!r.revision && !r.external && !r.issue && <div className="ad-issue">尚未分析，请重新扫描后再归档。</div>}
         {r.note && <div className="ad-issue">{r.note}</div>}
         {r.issue && <div className="ad-issue">{r.issue}</div>}
       </div>)}
@@ -377,8 +381,10 @@ function ArchiveHistory({ sourceId, history }: { sourceId: string; history: Arch
 }
 
 export function ArchiveDesk({ sourceId }: { sourceId: string }) {
-  const { report: current, progress: latest, busy, run, minimize, finish, sourceId: activeId, error } = useArchive()
+  const { report: current, progress: latest, busy: pending, action, run, minimize, finish, sourceId: activeId, error } = useArchive()
   const { projects, products, sources } = useAppStore()
+  const job = useRunningJob(sourceId)
+  const busy = pending || !!job
   const source = sources.find(s => s.id === sourceId)
   const report = activeId === sourceId ? current : null
   const rows = report?.rows || []
@@ -426,8 +432,9 @@ export function ArchiveDesk({ sourceId }: { sourceId: string }) {
     edit.mode !== 'create' && changes.some(x => !x.target || !names.has(x.target)) ? '请指定已有空间或核对新空间档案' :
     edit.mode !== 'reference' && changes.some((x, i) => picked[i].locked && picked[i].owner !== x.target) ?
       '须先解除锁定才能改派' : ''
-  const inProgress = busy && activeId === sourceId
-  const progress = inProgress && latest?.sourceId === sourceId ? latest : null
+  const inProgress = !!job || (pending && activeId === sourceId && action !== 'cancel' && action !== 'list')
+  const progress = job || (inProgress && latest?.sourceId === sourceId ? latest : null)
+  const cancelling = action === 'cancel' || (job && isCancelling(job))
   useEffect(() => {
     const state = useArchive.getState()
     if (!state.busy && (state.sourceId !== sourceId || !state.report)) void state.run(sourceId, { action: 'list' })
@@ -464,11 +471,16 @@ export function ArchiveDesk({ sourceId }: { sourceId: string }) {
       {report?.message && !busy && <div role="status" className="notice blue ad-alert">{report.message}</div>}
       {(inProgress || report?.paused) && <div className="ad-progress row" aria-live="polite">
         {inProgress && <Loader2 size={16} className="spin" />}
-        <strong>{inProgress ? '正在处理' : '已暂停'}</strong>
-        {progress && <span className="ellipsis flex1">{progress.current} / {progress.total}　{progress.file}</span>}
-        <button className="btn sm right" onClick={() => run(sourceId, { action: inProgress ? 'pause' : 'resume' })}>
+        <strong>{cancelling ? '正在取消' : inProgress ? '正在处理' : '已暂停'}</strong>
+        {progress && <span className="ellipsis flex1">{progress.total ? `第 ${progress.current} / ${progress.total} 份　` : ''}{progress.file}</span>}
+        <button className="btn sm right" disabled={cancelling || (!inProgress && busy)}
+          onClick={() => run(sourceId, { action: inProgress ? 'pause' : 'resume' })}>
           {inProgress && <Pause size={12} />}{inProgress ? '暂停' : '继续处理 / 重试'}
         </button>
+        {job ? <CancelJobButton job={job} /> : !inProgress && report?.paused &&
+          <button className="btn danger sm" disabled={busy} onClick={() => run(sourceId, { action: 'cancel' })}>
+            {cancelling ? '取消中…' : '取消扫描'}
+          </button>}
       </div>}
       {!report ? <div className="ad-empty">{busy ? '可收起窗口，稍后在右下角查看进度。' :
         <button className="btn" onClick={() => run(sourceId, { action: 'list' })}>重新加载</button>}</div> :

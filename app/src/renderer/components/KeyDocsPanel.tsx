@@ -2,14 +2,19 @@ import React, { useEffect, useMemo, useState } from 'react'
 import {
   BookOpen,
   Bot,
+  CalendarClock,
   ExternalLink,
   FileText,
   LayoutTemplate,
-  RefreshCw
+  RefreshCw,
+  Sparkles
 } from 'lucide-react'
 import { IPC_CHANNELS } from '@shared/ipc/channels'
 import type { CatalogedFile, DocumentPreviewPayload, Template } from '@shared/types/domain'
 import { useAppStore } from '../stores/appStore'
+import { useDocClassification } from '../stores/docClassification'
+
+const PLAN_EXTRACT_EXTS = /\.(xlsx|csv|md|markdown)$/i
 
 const categoryPillCls = (cat?: string) => {
   if (cat === '蓝图方案') return 'purple'
@@ -24,8 +29,9 @@ export const KeyDocsPanel: React.FC<{ projectId?: string; title?: string }> = ({
   projectId,
   title
 }) => {
-  const { sources, setModal, setFocusDoc, setDrawerMode, toggleDrawer, invoke, toast } =
+  const { sources, providers, setModal, setFocusDoc, setDrawerMode, toggleDrawer, invoke, toast } =
     useAppStore()
+  const openDocClassification = useDocClassification((s) => s.open)
   const [docs, setDocs] = useState<CatalogedFile[]>([])
   const [loading, setLoading] = useState(true)
   const [includeReference, setIncludeReference] = useState(false)
@@ -111,6 +117,9 @@ export const KeyDocsPanel: React.FC<{ projectId?: string; title?: string }> = ({
     await invoke(IPC_CHANNELS.APP_OPEN_EXTERNAL_PATH, { filePath: absPath })
   }
 
+  const hasDefaultProvider = providers.some((p) => p.isDefault)
+  const reclassifyDisabled = loading || docs.length === 0 || !hasDefaultProvider
+
   return (
     <div className="card">
       <div className="card-head wrap">
@@ -138,6 +147,18 @@ export const KeyDocsPanel: React.FC<{ projectId?: string; title?: string }> = ({
             placeholder="搜索蓝图、设计文档名…"
             style={{ width: 190, padding: '4px 8px', fontSize: 12 }}
           />
+          <button
+            className="btn soft xs"
+            disabled={reclassifyDisabled}
+            title={
+              !hasDefaultProvider
+                ? '需要先在「模型与设置」中配置并启用默认模型提供方'
+                : '调用模型重新归类当前列表文档（含辅助参考时覆盖更多文档），手动改过的分类不会被覆盖'
+            }
+            onClick={() => openDocClassification(docs)}
+          >
+            <Sparkles size={12} /> AI 重新分类
+          </button>
           <button className="btn ghost xs" onClick={() => setRefresh((n) => n + 1)} title="刷新关键文档列表">
             <RefreshCw size={12} />
           </button>
@@ -218,6 +239,20 @@ export const KeyDocsPanel: React.FC<{ projectId?: string; title?: string }> = ({
                     <LayoutTemplate size={12} />{' '}
                     {extractingId === doc.id ? '解析中…' : '提取为模板'}
                   </button>
+                  {doc.docCategory === '项目计划' && PLAN_EXTRACT_EXTS.test(doc.ext) && (
+                    <button
+                      className="btn amber sm"
+                      disabled={!hasDefaultProvider}
+                      title={
+                        !hasDefaultProvider
+                          ? '需要先配置并启用默认模型提供方'
+                          : '调用模型解析表中的任务与排期，快速导入项目计划（甘特图）'
+                      }
+                      onClick={() => setModal({ type: 'planExtract', rawFileId: doc.id })}
+                    >
+                      <CalendarClock size={12} /> 提取计划
+                    </button>
+                  )}
                   <button
                     className="btn ghost xs"
                     onClick={() => openOriginalFile(doc.absPath)}

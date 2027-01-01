@@ -12,7 +12,10 @@ import { classifyDocumentCategory } from '../db/repositories/kb-repo'
 import type { Repositories } from '../db/seed'
 import { genId, nowIso } from '../db/utils'
 import type { ModelGateway } from '../models/gateway'
+import { checkpoint } from './abortable'
 import { discover } from './discovery'
+import { buildIgnoreFilter } from './source-exclusions'
+import type { SourceJob, SourceJobs } from './source-jobs'
 import { extractAndSaveCardsForFile, syncDataSource } from './scanner'
 
 const text = z.string().trim().min(1)
@@ -30,7 +33,7 @@ const assignment = z.object({
 })
 const action = z.discriminatedUnion('action', [
   z.object({ action:z.literal('list') }), z.object({ action:z.literal('scan') }),
-  z.object({ action:z.literal('pause') }), z.object({ action:z.literal('resume') }),
+  z.object({ action:z.literal('cancel') }), z.object({ action:z.literal('pause') }), z.object({ action:z.literal('resume') }),
   z.object({ action:z.literal('undo'), id:text }),
   z.object({ action:z.literal('settings'), settings:settingsSchema }),
   z.object({ action:z.literal('forget'), alias:text }),
@@ -42,18 +45,23 @@ type Route = { file_id:string; file_hash:string; revision:string; owner:string|n
 type Link = { card_id:string; file_hash:string; anchor:string }
 type Change = { before:Route; after:string; curated:boolean; queued?:boolean; alias?:string; hidden:string[]; links:Link[] }
 type Pending = { id:string; revision:string }
-type Progress = (sourceId:string, current:number, total:number, file:string)=>void
 const uncertain = (id:string, reason:string):Suggestion => ({ id, confidence:'low', kind:'uncertain', reasons:[reason] })
 const targetRoot = (f:string) => path.resolve(f) + path.sep
 
 export class ArchiveService {
-  private readonly running = new Set<string>()
   private readonly stops = new Set<string>()
-  private readonly dirty = new Set<string>()
   constructor(private db: Database.Database, private repos:Repositories, private gateway:ModelGateway,
-    private progress:Progress, private changed:()=>void) {}
+    private jobs:SourceJobs, private changed:()=>void) {}
 
-  busy(id:string) { return this.running.has(id) }
+  paused(id: string) {
+    const config = this.config(id)
+    return !!config.paused || (!this.jobs.forSource(id) && JSON.parse(config.pending).length > 0)
+  }
+
+  private files(source: DataSource) {
+    const excluded = buildIgnoreFilter(source.excludeRules, source.skipArchived)
+    return this.repos.kb.getRawFilesBySource(source.id).filter(f => !f.isRemoved && !excluded.ignores(f.relPath))
+  }
 
   enable(source: DataSource, settings:unknown, existing = false) {
     const config = settingsSchema.parse(settings || {})
@@ -86,10 +94,11 @@ export class ArchiveService {
     return new Map(rows.map(r => [r.file_id, r]))
   }
 
-  private list(id:string):ArchiveReport {
+  private list(source:DataSource):ArchiveReport {
+    const id = source.id
     const config = this.config(id)
     const routes = this.routes(id)
-    const rows:ArchiveRow[] = this.repos.kb.getRawFilesBySource(id).filter(f => !f.isRemoved).map(f => {
+    const rows:ArchiveRow[] = this.files(source).map(f => {
       const r = routes.get(f.id)
       const suggestion:Suggestion = r?.suggestion ? JSON.parse(r.suggestion) : uncertain(f.id,'等待分析')
       return { ...suggestion, id:f.id, path:f.relPath, hash:f.sha256, role:f.docRole, curated:f.curated,
@@ -99,8 +108,7 @@ export class ArchiveService {
     })
     const history = this.db.prepare('SELECT id,time,summary,undone FROM archive_actions WHERE source_id=? ORDER BY rowid DESC LIMIT 30')
       .all(id) as { id:string; time:string; summary:string; undone:number }[]
-    const interrupted = !this.busy(id) && JSON.parse(config.pending).length > 0
-    return { settings:JSON.parse(config.settings), rows, aliases:this.aliases(), paused:!!config.paused || interrupted,
+    return { settings:JSON.parse(config.settings), rows, aliases:this.aliases(), paused:this.paused(id),
       history:history.map(h => ({...h,canUndo:!h.undone})), warning:config.warning || undefined, message:config.message || undefined }
   }
 
@@ -140,23 +148,26 @@ export class ArchiveService {
     return d.line === '产品' ? 'product:'+productId : 'project:'+project.id
   }
 
-  private async scan(source:DataSource, settings:ArchiveSettings, pptOnly = false) {
+  private async scan(source:DataSource, settings:ArchiveSettings, job:SourceJob) {
+    const { signal, onProgress } = job
     const id = source.id
     if (!fs.existsSync(source.rootPath)) throw new Error('找不到原目录，请检查挂载路径')
     const stop = () => this.stops.has(id)
     const report = await syncDataSource(this.repos, null, source, {
-      extractMode:'catalog_only', pptOnly, pptOcr:settings.pptOcr, stop,
-      onProgress:(n,total,file) => this.progress(id,n,total,'编目 · '+file)
+      extractMode:'catalog_only', signal, pptOcr:settings.pptOcr, stop,
+      onProgress:(n,total,file) => onProgress(n,total,'编目 · '+file)
     })
     const config = this.config(id)
     const previous = this.routes(id)
-    const files = this.repos.kb.getRawFilesBySource(id).filter(f => !f.isRemoved)
+    const files = this.files(source)
     const roots = this.repos.kb.listSources().filter(s => s.id !== id && targetRoot(s.rootPath).startsWith(targetRoot(source.rootPath)))
       .sort((a,b) => b.rootPath.length-a.rootPath.length)
     const external = new Map<string,string>()
     const inputs:DiscoveryFile[] = []
     const suggestions = new Map<string,Suggestion>()
-    for (const file of files) {
+    for (const [index, file] of files.entries()) {
+      if (index % 64 === 0) await checkpoint(signal)
+      if (stop()) return report
       const nested = roots.find(s => path.resolve(file.absPath).startsWith(targetRoot(s.rootPath)))
       if (nested || file.parseStatus === 'skipped' && file.docReason.includes('项目资料')) {
         external.set(file.id,nested?.name || '项目引用')
@@ -174,10 +185,20 @@ export class ArchiveService {
       inputs.push({id:file.id,path:file.relPath,text:summary,hash:file.sha256,key:file.docRole==='key',
         pages:ppt ? chunks.length : undefined,category:classifyDocumentCategory(file.relPath,file.docReason)})
     }
-    this.progress(id,0,inputs.length,'核对已有空间与归档依据')
+    onProgress(0,inputs.length,'核对已有空间与归档依据')
     const cache:Record<string,string> = JSON.parse(config.evidence)
-    const result = await discover(inputs,this.repos.projects.listProjects(true),this.repos.projects.listProducts(),
-      this.aliases(),settings.useAi ? this.gateway : undefined,cache,stop)
+    let result: Awaited<ReturnType<typeof discover>>
+    try {
+      result = await discover(inputs,this.repos.projects.listProjects(true),this.repos.projects.listProducts(),
+        this.aliases(),settings.useAi ? this.gateway : undefined,cache,stop,job)
+      await checkpoint(signal)
+    } catch (error) {
+      // Completed model batches can be reused even if a later request was cancelled.
+      if (signal.aborted && this.db.open) {
+        this.db.prepare('UPDATE archive_sources SET evidence=? WHERE source_id=?').run(JSON.stringify(cache), id)
+      }
+      throw error
+    }
     this.db.prepare('UPDATE archive_sources SET evidence=?,warning=?,message=NULL WHERE source_id=?')
       .run(JSON.stringify(cache),result.warning || null,id)
     if (stop()) return report
@@ -241,7 +262,7 @@ export class ArchiveService {
 
   private assign(source:DataSource, inputs:Assignment[], extract:boolean, automatic=false) {
     const id = source.id
-    const byFile = new Map(this.repos.kb.getRawFilesBySource(id).filter(f=>!f.isRemoved).map(f=>[f.id,f]))
+    const byFile = new Map(this.files(source).map(f=>[f.id,f]))
     const created = new Map<string,string>()
     const jobs:Pending[] = []
     const changes:Change[] = []
@@ -344,34 +365,36 @@ export class ArchiveService {
     })()
   }
 
-  private async drain(source:DataSource, settings:ArchiveSettings) {
+  private async drain(source:DataSource, settings:ArchiveSettings, {signal,onProgress}:SourceJob) {
     const id = source.id
     const jobs:Pending[] = JSON.parse(this.config(id).pending)
     if (!jobs.length) return
-    const files = new Map(this.repos.kb.getRawFilesBySource(id).filter(f=>!f.isRemoved).map(f=>[f.id,f]))
+    const files = new Map(this.files(source).map(f=>[f.id,f]))
     const routes = this.routes(id)
     let cards=0, duplicates=0, conflicts=0, skipped=0
     const failures:Pending[] = []
     let failure=''
     for (const [i,job] of jobs.entries()) {
+      await checkpoint(signal)
       if (this.stops.has(id)) break
       const f = files.get(job.id)
       const route = routes.get(job.id)
       try {
         if (f && route?.owner && !route.external && route.file_hash===f.sha256 && route.revision===job.revision) {
           this.repos.kb.assertReadableVersion(f)
-          this.progress(id,i+1,jobs.length,'提炼 · '+f.relPath)
+          onProgress(i+1,jobs.length,'提炼 · '+f.relPath)
           const target = this.destination(source,route.owner)
           const chunks = this.repos.kb.getFileChunks(f.id)
           if (!chunks.length) skipped++
           else {
-            const result = await extractAndSaveCardsForFile(this.repos,this.gateway,target,f,chunks,settings.useAi,true)
+            const result = await extractAndSaveCardsForFile(this.repos,this.gateway,target,f,chunks,settings.useAi,true,signal)
             cards += result.createdCards
             duplicates += result.decisions.filter(d=>d.kind==='duplicate').length
             conflicts += result.detectedConflicts
           }
         }
       } catch (error) {
+        signal.throwIfAborted()
         failures.push(job)
         failure = (f?.relPath || '') + ' · ' + (error instanceof Error ? error.message.slice(0,120) : '提炼失败')
         // Pause on the first error so a missing provider cannot stall the entire directory.
@@ -386,81 +409,97 @@ export class ArchiveService {
     this.db.prepare('UPDATE archive_sources SET message=? WHERE source_id=?').run(summary,id)
   }
 
-  async curate(source:DataSource, ids:string[], useAi:boolean) {
+  async curate(source:DataSource, ids:string[], useAi:boolean, { signal, onProgress }:SourceJob) {
     const routes = this.routes(source.id)
-    const files = new Map(this.repos.kb.getRawFilesBySource(source.id).filter(f=>!f.isRemoved).map(f=>[f.id,f]))
+    const files = new Map(this.files(source).map(f=>[f.id,f]))
     const result:import('../../shared/types/domain').ExtractionReport = {
       processedFiles:0,usedLlmFiles:0,skippedLowSignal:0,createdCards:0,detectedConflicts:0,duplicateCards:0,skippedProjectFiles:0,decisions:[]
     }
-    if (this.busy(source.id)) throw new Error('智能归档进行中')
-    this.running.add(source.id)
-    try {
-      for (const id of new Set(ids)) {
-        const f=files.get(id)
-        const r=routes.get(id)
-        if (!f || !r?.owner || r.external || f.sha256 !== r.file_hash || f.parseStatus !== 'parsed') throw new Error('请先确认文件归属')
-        this.repos.kb.assertReadableVersion(f)
-        const target=this.destination(source,r.owner)
-        const batch=await extractAndSaveCardsForFile(this.repos,this.gateway,target,f,this.repos.kb.getFileChunks(f.id),useAi)
-        result.processedFiles++
-        result.createdCards+=batch.createdCards
-        result.detectedConflicts+=batch.detectedConflicts
-        result.usedLlmFiles+=Number(batch.usedLlm)
-        result.decisions.push(...batch.decisions)
-        result.duplicateCards+=batch.decisions.filter(d=>d.kind==='duplicate').length
-        if (batch.llmError) result.lastLlmError=batch.llmError
-      }
-      return result
-    } finally { this.release(source) }
-  }
-
-  watch(source:DataSource) {
-    if (this.busy(source.id) || this.config(source.id).paused) { this.dirty.add(source.id); return }
-    void this.run(source,{action:'scan'}).catch(() => this.changed())
-  }
-  private release(source:DataSource) {
-    this.running.delete(source.id)
-    if (this.dirty.delete(source.id)) this.watch(source)
-  }
-
-  async run(source:DataSource, input:unknown) {
-    const op = action.parse(input)
-    const id=source.id
-    const config=this.config(id)
-    const settings:ArchiveSettings=JSON.parse(config.settings)
-    if (op.action==='list') return this.list(id)
-    if (config.paused && op.action==='apply') throw new Error('请先恢复暂停的归档任务或重新扫描')
-    if (op.action==='pause') {
-      this.stops.add(id)
-      this.db.prepare('UPDATE archive_sources SET paused=1 WHERE source_id=?').run(id)
-      return this.list(id)
+    const selected = new Set(ids)
+    for (const id of selected) {
+      await checkpoint(signal)
+      const f=files.get(id)
+      const r=routes.get(id)
+      if (!f || !r?.owner || r.external || f.sha256 !== r.file_hash || f.parseStatus !== 'parsed') throw new Error('请先确认文件归属')
+      onProgress(result.processedFiles + 1, selected.size, f.relPath)
+      this.repos.kb.assertReadableVersion(f)
+      const target=this.destination(source,r.owner)
+      const batch=await extractAndSaveCardsForFile(this.repos,this.gateway,target,f,this.repos.kb.getFileChunks(f.id),useAi,false,signal)
+      result.processedFiles++
+      result.createdCards+=batch.createdCards
+      result.detectedConflicts+=batch.detectedConflicts
+      result.usedLlmFiles+=Number(batch.usedLlm)
+      result.decisions.push(...batch.decisions)
+      result.duplicateCards+=batch.decisions.filter(d=>d.kind==='duplicate').length
+      if (batch.llmError) result.lastLlmError=batch.llmError
     }
-    if (this.busy(id)) throw new Error('本目录正在智能归档，请等待或暂停')
-    this.running.add(id)
+    return result
+  }
+
+  private cancelRemaining(id: string) {
     this.stops.delete(id)
-    try {
-      if (op.action==='settings') {
-        this.db.prepare('UPDATE archive_sources SET settings=? WHERE source_id=?').run(JSON.stringify(op.settings),id)
-      } else if (op.action==='forget') {
-        this.db.prepare('DELETE FROM archive_aliases WHERE alias=?').run(op.alias)
-      } else if (op.action==='undo') this.undo(id,op.id)
-      else {
-        if (op.action==='apply') this.assign(source,op.rows,op.extract)
-        else if (op.action==='scan' || !JSON.parse(config.pending).length) {
-          this.dirty.delete(id)
-          await this.scan(source,settings)
-        }
-        if (!this.stops.has(id)) await this.drain(source,settings)
-        this.db.prepare('UPDATE archive_sources SET paused=? WHERE source_id=?').run(Number(this.stops.has(id)),id)
+    this.db.prepare(`UPDATE archive_sources SET paused=0, pending='[]', warning=NULL,
+      message='本次扫描已取消，已保存的结果已保留。可重新扫描未完成的资料。' WHERE source_id=?`).run(id)
+  }
+
+  async run(source:DataSource, input:unknown): Promise<ArchiveReport> {
+    const op = action.parse(input)
+    const id = source.id
+    const config = this.config(id)
+    const settings: ArchiveSettings = JSON.parse(config.settings)
+    if (op.action === 'list') return this.list(source)
+    const active = this.jobs.forSource(id)
+    if (op.action === 'pause') {
+      if (active?.jobType === 'archive_scan' && active.status === 'running') {
+        this.stops.add(id)
+        this.db.prepare('UPDATE archive_sources SET paused=1 WHERE source_id=?').run(id)
       }
-      this.changed()
-      return this.list(id)
-    } catch (error) {
-      if (this.stops.has(id)) return this.list(id)
-      if (op.action==='scan' || op.action==='resume') this.db.prepare("UPDATE archive_sources SET paused=1,warning='扫描中断，请检查目录并重试' WHERE source_id=?").run(id)
-      throw error
-    } finally {
-      this.release(source)
+      return this.list(source)
     }
+    if (active) throw new Error('该目录已有任务在执行，请等待结束或先取消')
+    // Only a stopped queue can be cancelled by source. Live runs require the exact jobId.
+    if (op.action === 'cancel') {
+      if (this.paused(id)) this.cancelRemaining(id)
+      return this.list(source)
+    }
+    if (op.action === 'apply' && this.paused(id)) throw new Error('请先恢复或取消暂停的归档任务')
+    if (op.action === 'settings') {
+      this.db.prepare('UPDATE archive_sources SET settings=? WHERE source_id=?').run(JSON.stringify(op.settings),id)
+    } else if (op.action === 'forget') {
+      this.db.prepare('DELETE FROM archive_aliases WHERE alias=?').run(op.alias)
+    } else if (op.action === 'undo') {
+      this.undo(id,op.id)
+    } else if (op.action === 'apply' && !op.extract) {
+      this.assign(source,op.rows,false)
+    } else {
+      return this.jobs.run('archive_scan', source, async job => {
+        this.stops.delete(id)
+        try {
+          if (op.action === 'apply') this.assign(source,op.rows,op.extract)
+          else if (op.action === 'scan' || !JSON.parse(config.pending).length) {
+            await this.scan(source, settings, job)
+          }
+          if (!this.stops.has(id)) await this.drain(source, settings, job)
+          job.signal.throwIfAborted()
+          this.db.prepare('UPDATE archive_sources SET paused=? WHERE source_id=?').run(Number(this.stops.has(id)),id)
+          this.changed()
+          return this.list(source)
+        } catch (error) {
+          if (job.signal.aborted) {
+            if (this.db.open) this.cancelRemaining(id)
+            throw job.signal.reason
+          }
+          if (this.stops.has(id)) return this.list(source)
+          if (op.action === 'scan' || op.action === 'resume') {
+            this.db.prepare("UPDATE archive_sources SET paused=1,warning='扫描中断，请检查目录并重试' WHERE source_id=?").run(id)
+          }
+          throw error
+        } finally {
+          this.stops.delete(id)
+        }
+      }, result => !!result.paused)
+    }
+    this.changed()
+    return this.list(source)
   }
 }

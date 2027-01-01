@@ -1,3 +1,4 @@
+import { checkpoint, interruptible } from '../abortable'
 import { DOMParser } from '@xmldom/xmldom'
 import { execFile } from 'node:child_process'
 import fs from 'node:fs'
@@ -16,9 +17,10 @@ function localBinary(candidates: string[], name: string) {
   return candidates.find(file => fs.existsSync(file)) || name
 }
 
-async function readDeck(file: string) {
+async function readDeck(file: string, signal?: AbortSignal) {
+  signal?.throwIfAborted()
   if ((await fs.promises.stat(file)).size > PPT_MAX_BYTES) throw new Error('演示稿超过 50 MB，拆分或压缩后重试')
-  if (!/\.ppt$/i.test(file)) return fs.promises.readFile(file)
+  if (!/\.ppt$/i.test(file)) return fs.promises.readFile(file, { signal })
   const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'zhixu-ppt-'))
   try {
     const office = localBinary([
@@ -27,11 +29,13 @@ async function readDeck(file: string) {
     ], 'soffice')
     // Do not modify the original or reuse a running UI/profile.
     await fs.promises.copyFile(file, path.join(dir, 'input.ppt'))
+    signal?.throwIfAborted()
     await execute(office, ['-env:UserInstallation=' + pathToFileURL(path.join(dir, 'profile')).href,
       '--headless', '--norestore', '--convert-to', 'pptx', '--outdir', dir, path.join(dir, 'input.ppt')],
-    { timeout: 60000, windowsHide: true })
-    return await readDeck(path.join(dir, 'input.pptx'))
+    { timeout: 60000, windowsHide: true, signal })
+    return await readDeck(path.join(dir, 'input.pptx'), signal)
   } catch {
+    signal?.throwIfAborted()
     throw new Error('旧版 PPT 本地转换失败，请安装 LibreOffice，或先将文件另存为未加密的 PPTX')
   } finally {
     await fs.promises.rm(dir, { recursive: true, force: true })
@@ -57,16 +61,44 @@ function run(argv) {
   return parts.join("\n")
 }`
 
-async function recognize(image: Buffer, warnings: Set<string>) {
+export async function detectPptOcrSupport(sample: string): Promise<{ supported: boolean; warnings: string[] }> {
+  if (!/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(sample) || sample.length > 200_000) throw new Error('无效的检测图片')
+  const warnings = new Set<string>()
+  try {
+    const text = await recognize(Buffer.from(sample.slice(sample.indexOf(',') + 1), 'base64'), warnings)
+    return { supported: Boolean(text.trim()), warnings: [...warnings] }
+  } catch {
+    return { supported: false, warnings: [] }
+  }
+}
+
+let ocrInstallRunning = false
+export async function installPptOcr() {
+  if (ocrInstallRunning) throw new Error('OCR 安装正在进行')
+  if (process.platform !== 'darwin') throw new Error('请按 Tesseract 官方安装指南安装')
+  const brew = ['/opt/homebrew/bin/brew', '/usr/local/bin/brew'].find(file => fs.existsSync(file))
+  if (!brew) throw new Error('未找到 Homebrew，请按 Tesseract 官方安装指南安装')
+  ocrInstallRunning = true
+  try {
+    await execute(brew, ['install', 'tesseract', 'tesseract-lang'], { timeout: 600_000, maxBuffer: 4 * 1024 * 1024, env: { ...process.env, HOMEBREW_NO_AUTO_UPDATE: '1' } })
+    return { installed: true }
+  } finally { ocrInstallRunning = false }
+}
+
+
+
+async function recognize(image: Buffer, warnings: Set<string>, signal?: AbortSignal) {
+  signal?.throwIfAborted()
   if (process.platform === 'darwin') {
     const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'zhixu-ocr-'))
     try {
       const temp = path.join(dir, 'slide-image')
-      await fs.promises.writeFile(temp, image, { mode: 0o600 })
+      await fs.promises.writeFile(temp, image, { mode: 0o600, signal })
       const { stdout } = await execute('/usr/bin/osascript', ['-l', 'JavaScript', '-e', visionScript, temp],
-        { timeout: 15000, maxBuffer: 512 * 1024 })
+        { timeout: 15000, maxBuffer: 512 * 1024, signal })
       return stdout.trim()
     } catch {
+      signal?.throwIfAborted()
       // Earlier macOS versions may not provide Vision text recognition. Use local Tesseract.
     } finally {
       await fs.promises.rm(dir, { recursive: true, force: true })
@@ -75,26 +107,29 @@ async function recognize(image: Buffer, warnings: Set<string>) {
 
   const binary = localBinary(['/opt/homebrew/bin/tesseract', '/usr/local/bin/tesseract',
     'C:\\Program Files\\Tesseract-OCR\\tesseract.exe'], 'tesseract')
-  const languages = (await execute(binary, ['--list-langs'], { timeout: 5000, windowsHide: true })).stdout
+  const languages = (await execute(binary, ['--list-langs'], { timeout: 5000, windowsHide: true, signal })).stdout
   const supported = ['chi_sim','chi_tra','eng'].filter(lang => languages.split(/\s+/).includes(lang))
   if (!supported.length) throw new Error('OCR 语言包不可用')
   if (!supported.includes('chi_sim')) warnings.add('缺少 Tesseract 简体中文语言包，中文截图可能识别不全')
   const run = execute(binary, ['stdin', 'stdout', '-l', supported.join('+')],
-    { timeout: 15000, maxBuffer: 512 * 1024, windowsHide: true })
+    { timeout: 15000, maxBuffer: 512 * 1024, windowsHide: true, signal })
   run.child.stdin?.on('error', () => {}).end(image)
   return (await run).stdout.trim()
 }
 
 // Only consume internal OPC parts. Do not fetch linked workbooks, images or other external targets.
-function deckReader(zip: JSZip) {
+function deckReader(zip: JSZip, signal?: AbortSignal) {
   let total = 0
   async function part(name: string) {
+    signal?.throwIfAborted()
     const item = zip.file(name)
     if (!item) throw new Error('演示稿内容缺失，请修复文件后重试')
     const data: Buffer[] = []
     let size = 0
-    return new Promise<Buffer>((resolve, reject) => {
-      const stream = item.nodeStream()
+    const stream = item.nodeStream()
+    const pause = () => stream.pause()
+    signal?.addEventListener('abort', pause, { once: true })
+    const reading = new Promise<Buffer>((resolve, reject) => {
       stream.on('data', (chunk: Buffer) => {
         size += chunk.length
         total += chunk.length
@@ -108,6 +143,11 @@ function deckReader(zip: JSZip) {
       stream.on('error', reject)
       stream.on('end', () => resolve(Buffer.concat(data)))
     })
+    try {
+      return await interruptible(reading, signal)
+    } finally {
+      signal?.removeEventListener('abort', pause)
+    }
   }
   async function xml(name: string) {
     const text = (await part(name)).toString('utf8')
@@ -165,10 +205,17 @@ function chartData(chart: Document) {
   return result
 }
 
-export async function readPresentation(file: string, pptOcr = false) {
-  const buffer = await readDeck(file)
-  const zip = await JSZip.loadAsync(buffer).catch(() => { throw new Error('演示稿损坏或已加密，请另存为未加密的 PPTX 后重试') })
-  const { part, xml, relations } = deckReader(zip)
+export async function readPresentation(file: string, pptOcr = false, signal?: AbortSignal) {
+  const buffer = await readDeck(file, signal).catch(err => {
+    signal?.throwIfAborted()
+    throw err
+  })
+  signal?.throwIfAborted()
+  const zip = await interruptible(JSZip.loadAsync(buffer), signal).catch(() => {
+    signal?.throwIfAborted()
+    throw new Error('演示稿损坏或已加密，请另存为未加密的 PPTX 后重试')
+  })
+  const { part, xml, relations } = deckReader(zip, signal)
   const warnings = new Set<string>()
   const root = 'ppt/presentation.xml'
   const targets = await relations(root)
@@ -178,6 +225,7 @@ export async function readPresentation(file: string, pptOcr = false) {
   const images = new Map<string, string>()
   let imageCount = 0
   for (const key of order) {
+    if (signal) await checkpoint(signal)
     if (!key) throw new Error('幻灯片关系缺失，请修复文件后重试')
     const index = slides.length + 1
     const doc = await xml(key)
@@ -225,8 +273,9 @@ export async function readPresentation(file: string, pptOcr = false) {
           break
         }
         try {
-          images.set(target, await recognize(await part(target), warnings))
+          images.set(target, await recognize(await part(target), warnings, signal))
         } catch {
+          signal?.throwIfAborted()
           images.set(target, '')
           warnings.add('图片识别失败，请检查本地 Tesseract 和语言包')
         }
@@ -236,6 +285,7 @@ export async function readPresentation(file: string, pptOcr = false) {
     }
     slides.push({ index, title, paragraphs: lines, tables, notes, hidden, charts, ocr })
   }
+  signal?.throwIfAborted()
   const hiddenCount = slides.filter(s => s.hidden).length
   if (hiddenCount) warnings.add('已排除 ' + hiddenCount + ' 张隐藏页')
   return { slides, warnings: [...warnings] }

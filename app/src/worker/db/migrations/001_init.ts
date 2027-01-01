@@ -1,3 +1,5 @@
+import { DEFAULT_EXCLUDE_RULES } from '../../../shared/source-exclusions'
+
 export const INIT_SQL = `
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
@@ -67,7 +69,7 @@ CREATE TABLE IF NOT EXISTS data_sources (
   project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
   recursive INTEGER NOT NULL DEFAULT 1,
   include_exts_json TEXT NOT NULL,
-  exclude_rules TEXT NOT NULL DEFAULT 'node_modules/, .git/, ~$*, .DS_Store, dist/, build/',
+  exclude_rules TEXT NOT NULL DEFAULT '${DEFAULT_EXCLUDE_RULES.replaceAll("'", "''")}',
   watch_mode TEXT NOT NULL CHECK(watch_mode IN ('realtime','scheduled','manual')) DEFAULT 'realtime',
   auto_approve_threshold INTEGER,
   status TEXT NOT NULL DEFAULT 'idle',

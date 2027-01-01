@@ -74,7 +74,7 @@ it('uses OPC order and real notes relationships, reads table/chart caches, exclu
 it('covers later slides, validates page citations, reuses unchanged groups and separates presales proposals', async () => {
   const { kb, files, scan, curate } = setup()
   const file = await deck('售前演示.pptx')
-  expect(previewDirectoryScan({rootPath:root}).stats.pptx).toBe(1)
+  expect((await previewDirectoryScan({rootPath:root})).stats.pptx).toBe(1)
   expect(await scan()).toMatchObject({parsedFiles:1,keyFilesCount:1})
   expect(files()[0]).toMatchObject({docRole:'key',parseStatus:'parsed'})
   const model = vi.spyOn(service.gateway, 'completeText').mockImplementation(async req => {

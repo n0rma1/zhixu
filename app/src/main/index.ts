@@ -1,7 +1,9 @@
 import fs from 'fs'
 import path from 'path'
-import { BrowserWindow, Menu, app, globalShortcut } from 'electron'
+import { BrowserWindow, Menu, app, globalShortcut, net, protocol } from 'electron'
+import { pathToFileURL } from 'url'
 import { IPC_EVENTS } from '../shared/ipc/channels'
+import { resolveDocAssetRequest } from './doc-asset'
 import { WorkerBridge } from './ipc-bridge'
 
 const APP_DISPLAY_NAME = '知序'
@@ -9,6 +11,12 @@ const APP_DISPLAY_NAME = '知序'
 // before setting the localized display name so user data never moves.
 app.setPath('userData', path.join(app.getPath('appData'), 'zhixu-desktop'))
 app.setName(APP_DISPLAY_NAME)
+
+// Local document assets (markdown illustrations, pptx bytes) are served to the
+// sandboxed renderer through this standard scheme. Must run before app ready.
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'docasset', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }
+])
 
 let mainWindow: BrowserWindow | null = null
 let bridge: WorkerBridge | null = null
@@ -126,9 +134,25 @@ if (!gotLock) {
     }
 
     const dataDir = path.join(app.getPath('userData'), 'ZhixuWorkspace')
-    bridge = new WorkerBridge(() => mainWindow, dataDir)
-    bridge.registerIpcHandlers()
-    await bridge.start()
+    const bridgeInstance = new WorkerBridge(() => mainWindow, dataDir)
+    bridge = bridgeInstance
+    bridgeInstance.registerIpcHandlers()
+    await bridgeInstance.start()
+    await bridgeInstance.refreshAssetRoots()
+
+    protocol.handle('docasset', async (request) => {
+      const res = resolveDocAssetRequest(request.url, bridgeInstance.assetRoots())
+      if (!res.ok) return new Response(res.reason, { status: res.status })
+      try {
+        const fileRes = await net.fetch(pathToFileURL(res.absPath).toString())
+        if (!fileRes.ok) return new Response('文件不存在', { status: 404 })
+        return new Response(fileRes.body, {
+          headers: { 'Content-Type': res.mime, 'Cache-Control': 'no-store' }
+        })
+      } catch {
+        return new Response('文件读取失败', { status: 404 })
+      }
+    })
 
     mainWindow = createMainWindow()
     if (process.platform === 'darwin' && app.dock) {

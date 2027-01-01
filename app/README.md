@@ -16,12 +16,14 @@
 ```bash
 cd app
 
-# 1. 类型检查与自动化测试（Node 运行环境）
+# 1. 为 Electron ABI 重新编译 better-sqlite3（安装依赖或切换 Electron 版本后）
+npm run rebuild
+
+# 2. 类型检查与自动化测试（测试使用 Electron 运行时）
 npm run typecheck
 npm test
 
-# 2. 为 Electron ABI 重新编译 better-sqlite3 并启动桌面应用
-npm run rebuild
+# 启动桌面应用
 npm run dev
 
 # 3. 生产构建与跨平台打包

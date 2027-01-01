@@ -127,9 +127,18 @@ it('rejects a stale proposal after an independent child mount and prevents dupli
   write('客户/需求.md')
   const [file]=(await run('scan')).rows
   const owner=project('客户甲')
-  await expect(service.handleRpc(IPC.SOURCE_CREATE,{tier:'project',projectId:owner.id,rootPath:root,
-    name:'同一目录',watchMode:'manual'})).rejects.toThrow('已挂载')
-  service.repos.kb.createSource({tier:'project',projectId:owner.id,rootPath:path.join(root,'客户'),name:'独立项目'})
+  const original = service.repos.kb.getSource(sourceId)
+  const duplicate = await service.handleRpc(IPC.SOURCE_CREATE,{tier:'project',projectId:owner.id,rootPath:root,name:'同一目录',watchMode:'manual'}) as {source:DataSource;alreadyMounted:boolean}
+  expect(duplicate).toMatchObject({alreadyMounted:true,source:{id:sourceId}})
+  const mixedDuplicate = await service.handleRpc(IPC.SOURCE_CREATE,{tier:'mixed',rootPath:root,name:'重复',watchMode:'manual',useAi:true}) as {source:DataSource;alreadyMounted:boolean}
+  expect(mixedDuplicate).toMatchObject({alreadyMounted:true,source:{id:sourceId}})
+  expect(service.repos.kb.listSources()).toHaveLength(1)
+  expect(service.repos.kb.getSource(sourceId)).toEqual(original)
+  const child = service.repos.kb.createSource({tier:'project',projectId:owner.id,rootPath:path.join(root,'客户'),name:'独立项目'})
+  const childDuplicate = await service.handleRpc(IPC.SOURCE_CREATE,{tier:'mixed',rootPath:path.join(root,'客户'),name:'重复子目录',watchMode:'manual'}) as {source:DataSource;alreadyMounted:boolean}
+  expect(childDuplicate).toMatchObject({alreadyMounted:true,source:{id:child.id}})
+  expect(service.repos.kb.getSource(child.id)).toEqual(child)
+  
   await expect(apply([assign(file,'personal')],true)).rejects.toThrow('变化')
   expect(service.repos.kb.listCards()).toHaveLength(0)
   expect((await run('scan')).rows[0].external).toBe(true)

@@ -13,6 +13,20 @@ export type IpcResult<T> =
   | { ok: true; data: T }
   | { ok: false; code: ErrorCode; message: string; details?: unknown }
 
+/** current is the file being processed. Only a terminal status ends the job. */
+export interface SourceJobProgress {
+  jobId: string
+  requestId?: string
+  sourceId: string
+  name: string
+  jobType: 'folder_scan' | 'folder_preview' | 'card_extract' | 'archive_scan'
+  status: 'running' | 'cancelling' | 'cancelled' | 'done' | 'failed' | 'paused'
+  current: number
+  total: number
+  file: string
+  startedAt: number
+}
+
 export const IPC_CHANNELS = {
   // App & System
   APP_GET_BOOTSTRAP: 'app:getBootstrap',
@@ -35,6 +49,9 @@ export const IPC_CHANNELS = {
   PROJECT_HANDOFF_TO_DELIVERY: 'project:handoffToDelivery',
 
   // Data Sources
+  SOURCE_ACTIVE_JOBS: 'source:activeJobs',
+  SOURCE_CANCEL_JOB: 'source:cancelJob',
+  SOURCE_SET_SKIP_ARCHIVED: 'source:setSkipArchived',
   SOURCE_ARCHIVE: 'source:archive',
   SOURCE_PREVIEW_SCAN: 'source:previewScan',
   SOURCE_CREATE: 'source:create',
@@ -68,6 +85,8 @@ export const IPC_CHANNELS = {
   KB_LIST_CONFLICTS: 'kb:listConflicts',
   KB_PREVIEW_CONFLICT_MERGE: 'kb:previewConflictMerge',
   KB_RESOLVE_CONFLICT: 'kb:resolveConflict',
+  KB_CLASSIFY_DOCS_BATCH: 'kb:classifyDocsBatch',
+  KB_CLASSIFY_DOCS_APPLY: 'kb:classifyDocsApply',
   KB_EXTRACT_PERSONAL: 'kb:extractPersonal',
   KB_CONFIRM_PERSONAL: 'kb:confirmPersonal',
   KB_PREVIEW_PROMOTE: 'kb:previewPromote',
@@ -114,6 +133,8 @@ export const IPC_CHANNELS = {
   PLAN_LIST_TASKS: 'plan:listTasks',
   PLAN_UPSERT_TASK: 'plan:upsertTask',
   PLAN_DELETE_TASK: 'plan:deleteTask',
+  PLAN_EXTRACT_PREVIEW: 'plan:extractPreview',
+  PLAN_IMPORT_TASKS: 'plan:importTasks',
   PLAN_GENERATE_WEEKLY_REPORT: 'plan:generateWeeklyReport',
   TODO_LIST: 'todo:list',
   TODO_CREATE: 'todo:create',
@@ -143,7 +164,9 @@ export const IPC_CHANNELS = {
   ASSISTANT_ARCHIVE_TROUBLESHOOT: 'assistant:archiveTroubleshootReport',
   ASSISTANT_CLEAR_HISTORY: 'assistant:clearHistory',
   ASSISTANT_SUGGEST_PROMPTS: 'assistant:suggestPrompts',
-  ASSISTANT_BUILD_CANVAS: 'assistant:buildCanvas'
+  ASSISTANT_BUILD_CANVAS: 'assistant:buildCanvas',
+  PPT_OCR_DETECT: 'ppt:ocrDetect',
+  PPT_OCR_INSTALL: 'ppt:ocrInstall',
 } as const
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS]

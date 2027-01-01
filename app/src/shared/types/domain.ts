@@ -89,6 +89,7 @@ export interface DataSource {
   recursive: boolean
   includeExts: string[]
   excludeRules: string
+  skipArchived?: boolean
   watchMode: WatchMode
   autoApproveThreshold: number | null
   status: string
@@ -137,8 +138,19 @@ export interface CatalogedFile {
   curated: boolean
   cardCount: number
   docCategory?: string
+  docCategoryMethod?: 'rule' | 'ai' | 'manual'
   sourceName?: string
   projectId?: string | null
+}
+
+export interface DocCategoryProposal {
+  id: string
+  relPath: string
+  ext: string
+  oldCategory: string
+  oldMethod: 'rule' | 'ai' | 'manual' | ''
+  newCategory: string
+  reason: string
 }
 
 export interface PreviewSheetMerge {
@@ -198,6 +210,8 @@ export interface PreviewScanResult {
   estimatedSeconds: number
   samplePaths: string[]
   skippedLargeFiles: number
+  skippedArchiveDirs?: string[]
+  skippedArchiveCount?: number
 }
 
 export interface KnowledgeCard {
@@ -427,6 +441,26 @@ export interface PlanTask {
   sortOrder: number
   createdAt: string
   updatedAt: string
+}
+
+export interface PlanTaskDraft {
+  name: string
+  priority: PlanPriority
+  status: PlanStatus
+  role: string
+  startDate: string
+  endDate: string
+  pct: number
+  isMilestone: boolean
+  note: string
+}
+
+export interface PlanExtractionPreview {
+  file: { id: string; relPath: string }
+  sheetName: string
+  suggestedProjectId: string | null
+  tasks: PlanTaskDraft[]
+  warnings: string[]
 }
 
 export interface TodoItem {

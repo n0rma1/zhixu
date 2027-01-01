@@ -9,6 +9,7 @@ import {
   ChevronRight,
   Code2,
   Eye,
+  FileImage,
   FileSpreadsheet,
   FileText,
   Loader2,
@@ -22,6 +23,8 @@ import type {
   PreviewSheetData,
   PreviewSlideData
 } from '@shared/types/domain'
+import { resolveMarkdownAssetUrl } from '../lib/docasset-url'
+import { renderPptxRich, type PptxRichViewer } from './pptx/pptxPreviewAdapter'
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl
 
@@ -474,7 +477,28 @@ const SpreadsheetRenderer: React.FC<{ sheets: PreviewSheetData[] }> = ({ sheets 
 }
 
 /* ==================== 4. Markdown (.md) Viewer via react-markdown + remark-gfm ==================== */
-const MarkdownRenderer: React.FC<{ text: string }> = ({ text }) => {
+const SafeImg: React.FC<React.ImgHTMLAttributes<HTMLImageElement>> = ({ alt, src, ...rest }) => {
+  const [failed, setFailed] = useState(false)
+  const url = typeof src === 'string' ? src : ''
+  if (!url) return null
+  if (failed) {
+    let name = url
+    try {
+      name = decodeURIComponent(url.replace(/^docasset:\/\/asset\//, '').split('/').pop() || url)
+    } catch {
+      // keep encoded form
+    }
+    return (
+      <span className="doc-md-img-missing">
+        <FileImage size={13} />
+        <span>{name} · 图片缺失或不在已挂载目录内</span>
+      </span>
+    )
+  }
+  return <img {...rest} src={url} alt={alt || ''} loading="lazy" onError={() => setFailed(true)} />
+}
+
+const MarkdownRenderer: React.FC<{ text: string; basePath?: string }> = ({ text, basePath }) => {
   const [showRaw, setShowRaw] = useState(false)
   return (
     <div className="doc-viewer-wrap">
@@ -500,7 +524,13 @@ const MarkdownRenderer: React.FC<{ text: string }> = ({ text }) => {
           <pre className="doc-code-pre">{text}</pre>
         ) : (
           <article className="doc-md-prose">
-            <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
+            <ReactMarkdown
+              remarkPlugins={[remarkGfm]}
+              urlTransform={(url) => resolveMarkdownAssetUrl(url, basePath)}
+              components={{ img: SafeImg }}
+            >
+              {text}
+            </ReactMarkdown>
           </article>
         )}
       </div>
@@ -509,90 +539,192 @@ const MarkdownRenderer: React.FC<{ text: string }> = ({ text }) => {
 }
 
 /* ==================== 5. PowerPoint (.pptx) Slide Deck Viewer ==================== */
-const PptxRenderer: React.FC<{ slides: PreviewSlideData[]; page: number }> = ({ slides, page }) => {
+const PptxRenderer: React.FC<{ slides: PreviewSlideData[]; page: number; basePath?: string }> = ({
+  slides,
+  page,
+  basePath
+}) => {
   const [idx, setIdx] = useState(() => Math.max(0, slides.findIndex(s => s.index === page)))
   const slide = slides[idx] || slides[0]
-  if (!slide) return <div className="notice">未检测到幻灯片页面。</div>
+  // True layout rendering via pptx-preview requires the file bytes through the
+  // docasset:// protocol; legacy .ppt and missing paths keep the text view.
+  const isPptx = Boolean(basePath && basePath.toLowerCase().endsWith('.pptx'))
+  const [viewMode, setViewMode] = useState<'rich' | 'text'>(isPptx ? 'rich' : 'text')
+  const [richLoading, setRichLoading] = useState(false)
+  const [richError, setRichError] = useState<string | null>(null)
+  const stageRef = useRef<HTMLDivElement>(null)
+  const viewerRef = useRef<PptxRichViewer | null>(null)
+
+  useEffect(() => {
+    if (viewMode !== 'rich') return
+    const stage = stageRef.current
+    if (!stage || !basePath) return
+    let cancelled = false
+    const ctrl = new AbortController()
+    const host = document.createElement('div')
+    stage.appendChild(host)
+    setRichLoading(true)
+    setRichError(null)
+
+    fetch(`docasset://asset/${encodeURIComponent(basePath)}`, { signal: ctrl.signal })
+      .then((res) => {
+        if (!res.ok) throw new Error(`读取演示文稿失败 (${res.status})`)
+        return res.arrayBuffer()
+      })
+      .then((buf) => {
+        if (cancelled) return null
+        return renderPptxRich(host, buf).then((viewer) => {
+          viewerRef.current = viewer
+        })
+      })
+      .catch((err) => {
+        if (cancelled) return
+        setRichError(err instanceof Error ? err.message : String(err))
+        setViewMode('text')
+      })
+      .finally(() => {
+        if (!cancelled) setRichLoading(false)
+      })
+
+    return () => {
+      cancelled = true
+      ctrl.abort()
+      try {
+        viewerRef.current?.destroy()
+      } catch {
+        // ignore double-destroy
+      }
+      viewerRef.current = null
+      host.remove()
+    }
+  }, [viewMode, basePath])
+
+  if (!slide && viewMode === 'text') return <div className="notice">未检测到幻灯片页面。</div>
 
   return (
     <div className="doc-viewer-wrap">
       <div className="doc-toolbar">
         <div className="row gap6">
           <Presentation size={14} style={{ color: 'var(--amber-text)' }} />
-          <span className="pill amber">PPTX 演示文稿视图</span>
-          <span className="mono subtle">
-            第 {idx + 1} / {slides.length} 页
-          </span>
+          {isPptx ? (
+            <div className="row gap4 doc-view-toggle">
+              <button
+                type="button"
+                className={viewMode === 'rich' ? 'active' : ''}
+                onClick={() => setViewMode('rich')}
+              >
+                版式渲染
+              </button>
+              <button
+                type="button"
+                className={viewMode === 'text' ? 'active' : ''}
+                onClick={() => setViewMode('text')}
+              >
+                文本视图
+              </button>
+            </div>
+          ) : (
+            <span className="pill amber">PPTX 演示文稿视图</span>
+          )}
+          {viewMode === 'text' && slides.length > 0 && (
+            <span className="mono subtle">
+              第 {idx + 1} / {slides.length} 页
+            </span>
+          )}
         </div>
-        <div className="row gap6">
-          <button
-            type="button"
-            className="btn ghost xs"
-            disabled={idx <= 0}
-            onClick={() => setIdx((i) => Math.max(0, i - 1))}
-          >
-            <ChevronLeft size={13} /> 上一页
-          </button>
-          <button
-            type="button"
-            className="btn ghost xs"
-            disabled={idx >= slides.length - 1}
-            onClick={() => setIdx((i) => Math.min(slides.length - 1, i + 1))}
-          >
-            下一页 <ChevronRight size={13} />
-          </button>
-        </div>
+        {viewMode === 'text' && (
+          <div className="row gap6">
+            <button
+              type="button"
+              className="btn ghost xs"
+              disabled={idx <= 0}
+              onClick={() => setIdx((i) => Math.max(0, i - 1))}
+            >
+              <ChevronLeft size={13} /> 上一页
+            </button>
+            <button
+              type="button"
+              className="btn ghost xs"
+              disabled={idx >= slides.length - 1}
+              onClick={() => setIdx((i) => Math.min(slides.length - 1, i + 1))}
+            >
+              下一页 <ChevronRight size={13} />
+            </button>
+          </div>
+        )}
       </div>
 
-      <div className="doc-pptx-layout">
-        <div className="doc-pptx-rail">
-          {slides.map((s, i) => (
-            <button
-              key={s.index}
-              type="button"
-              className={`doc-pptx-thumb ${i === idx ? 'active' : ''}`}
-              onClick={() => setIdx(i)}
-            >
-              <span className="mono subtle">#{s.index}</span>
-              <span className="ellipsis">{s.title}</span>
-            </button>
-          ))}
-        </div>
-
-        <div className="doc-pptx-stage">
-          <div className="doc-pptx-canvas">
-            <h3>{slide.hidden && <span className="pill amber">隐藏页 · 仅预览</span>} {slide.title}</h3>
-            {slide.charts?.map((chart, i) => <p key={i}>图表 · {chart}</p>)}
-            {slide.ocr?.map((text, i) => <p key={i}>图片识别 · {text}</p>)}
-            {slide.paragraphs.length > 0 && (
-              <ul>
-                {slide.paragraphs.map((p, pi) => (
-                  <li key={pi}>{p}</li>
-                ))}
-              </ul>
-            )}
-            {slide.tables.map((tbl, ti) => (
-              <table key={ti} className="doc-pptx-table">
-                <tbody>
-                  {tbl.map((r, ri) => (
-                    <tr key={ri}>
-                      {r.map((c, ci) =>
-                        ri === 0 ? <th key={ci}>{c}</th> : <td key={ci}>{c}</td>
-                      )}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            ))}
-          </div>
-          {slide.notes && (
-            <div className="doc-pptx-notes">
-              <strong>演讲者备注：</strong>
-              <span>{slide.notes}</span>
+      {viewMode === 'rich' ? (
+        <div className="doc-pptx-rich-stage">
+          <div className="doc-pptx-rich-host" ref={stageRef} />
+          {richLoading && (
+            <div className="row gap6 subtle" style={{ padding: 24, justifyContent: 'center' }}>
+              <Loader2 size={15} className="spin" /> 正在渲染幻灯片版式…
+            </div>
+          )}
+          {richError && (
+            <div className="notice red" style={{ marginTop: 12 }}>
+              版式渲染失败，已切换文本视图：{richError}
             </div>
           )}
         </div>
-      </div>
+      ) : (
+        <div className="doc-pptx-layout">
+          <div className="doc-pptx-rail">
+            {slides.map((s, i) => (
+              <button
+                key={s.index}
+                type="button"
+                className={`doc-pptx-thumb ${i === idx ? 'active' : ''}`}
+                onClick={() => setIdx(i)}
+              >
+                <span className="mono subtle">#{s.index}</span>
+                <span className="ellipsis">{s.title}</span>
+              </button>
+            ))}
+          </div>
+
+          <div className="doc-pptx-stage">
+            {!slide ? (
+              <div className="notice">未检测到幻灯片页面。</div>
+            ) : (
+              <>
+                <div className="doc-pptx-canvas">
+                  <h3>{slide.hidden && <span className="pill amber">隐藏页 · 仅预览</span>} {slide.title}</h3>
+                  {slide.charts?.map((chart, i) => <p key={i}>图表 · {chart}</p>)}
+                  {slide.ocr?.map((text, i) => <p key={i}>图片识别 · {text}</p>)}
+                  {slide.paragraphs.length > 0 && (
+                    <ul>
+                      {slide.paragraphs.map((p, pi) => (
+                        <li key={pi}>{p}</li>
+                      ))}
+                    </ul>
+                  )}
+                  {slide.tables.map((tbl, ti) => (
+                    <table key={ti} className="doc-pptx-table">
+                      <tbody>
+                        {tbl.map((r, ri) => (
+                          <tr key={ri}>
+                            {r.map((c, ci) =>
+                              ri === 0 ? <th key={ci}>{c}</th> : <td key={ci}>{c}</td>
+                            )}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  ))}
+                </div>
+                {slide.notes && (
+                  <div className="doc-pptx-notes">
+                    <strong>演讲者备注：</strong>
+                    <span>{slide.notes}</span>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   )
 }
@@ -659,7 +791,11 @@ const CodeTextRenderer: React.FC<{ text: string; language: string }> = ({ text, 
 }
 
 /* ==================== Unified Open-Source Rich Document Viewer ==================== */
-export const DocumentViewer: React.FC<{ preview: DocumentRichPreview; page?: number }> = ({ preview, page = 1 }) => {
+export const DocumentViewer: React.FC<{
+  preview: DocumentRichPreview
+  page?: number
+  basePath?: string
+}> = ({ preview, page = 1, basePath }) => {
   switch (preview.kind) {
     case 'docx':
       return <DocxRenderer binaryBase64={preview.binaryBase64} fallbackHtml={preview.fallbackHtml} />
@@ -668,9 +804,9 @@ export const DocumentViewer: React.FC<{ preview: DocumentRichPreview; page?: num
     case 'spreadsheet':
       return <SpreadsheetRenderer sheets={preview.sheets} />
     case 'markdown':
-      return <MarkdownRenderer text={preview.text} />
+      return <MarkdownRenderer text={preview.text} basePath={basePath} />
     case 'pptx':
-      return <PptxRenderer slides={preview.slides} page={page} />
+      return <PptxRenderer slides={preview.slides} page={page} basePath={basePath} />
     case 'html':
       return <HtmlRenderer html={preview.html} />
     case 'code':

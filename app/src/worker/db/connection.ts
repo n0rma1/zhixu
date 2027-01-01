@@ -1,3 +1,6 @@
+import { migrateSkipArchived } from './migrations/011_skip_archived'
+import { migrateDocCategory } from './migrations/012_doc_category'
+import { migrateSourceExclusions } from './migrations/010_source_exclusions'
 import { ARCHIVE_SQL } from './migrations/009_archive'
 import { PRESENTATIONS_SQL } from './migrations/008_presentations'
 import { RETIRE_CLOUD_EXAMPLE_SQL } from './migrations/007_retire_cloud_example'
@@ -135,4 +138,9 @@ export function runMigrations(db: Database.Database): void {
   db.transaction(() => {
     if (!db.prepare('SELECT 1 FROM schema_migrations WHERE version = 9').get()) db.exec(ARCHIVE_SQL)
   })()
+  db.transaction(() => {
+    if (!db.prepare('SELECT 1 FROM schema_migrations WHERE version = 10').get()) migrateSourceExclusions(db)
+  })()
+  db.transaction(() => { if (!db.prepare('SELECT 1 FROM schema_migrations WHERE version = 11').get()) migrateSkipArchived(db) })()
+  db.transaction(() => { if (!db.prepare('SELECT 1 FROM schema_migrations WHERE version = 12').get()) migrateDocCategory(db) })()
 }

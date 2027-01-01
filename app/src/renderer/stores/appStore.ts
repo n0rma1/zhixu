@@ -54,6 +54,8 @@ export type ModalState =
   | { type: 'batchConfirmCards'; cardIds: string[] }
   | { type: 'editCard'; cardId: string }
   | { type: 'docViewer'; rawFileId: string; anchor?: string }
+  | { type: 'docClassify' }
+  | { type: 'planExtract'; rawFileId: string }
   | { type: 'wizard'; templateId?: string; projectId?: string; req?: string; upstreamIds?: string[] }
   | { type: 'export'; deliverableId: string }
   | { type: 'planTask'; taskId?: string }
@@ -67,18 +69,6 @@ export type ModalState =
 export interface ToastItem {
   id: string
   message: string
-}
-
-export interface ActiveJobState {
-  jobType: 'folder_scan' | 'card_extract'
-  sourceId: string
-  current: number
-  total: number
-  file: string
-  status: 'running' | 'done'
-  startedAt: number
-  panelOpen: boolean
-  logs: Array<{ idx: number; file: string; time: string }>
 }
 
 function readInitialTheme(): 'light' | 'dark' {
@@ -195,7 +185,6 @@ interface AppState {
   aiCanvasLoading: boolean
   modal: ModalState
   toasts: ToastItem[]
-  activeJob: ActiveJobState | null
   recentActions: UserActionRecord[]
 
   // Actions
@@ -225,15 +214,6 @@ interface AppState {
   setModal: (modal: ModalState) => void
   closeModal: () => void
   toast: (message: string) => void
-  updateJobProgress: (prog: {
-    jobType?: 'folder_scan' | 'card_extract'
-    sourceId?: string
-    current: number
-    total: number
-    file: string
-  }) => void
-  toggleJobPanel: (open?: boolean) => void
-  dismissJob: () => void
 }
 
 function normalizeKbTab(tab: KbTabKey): AppState['kbTab'] {
@@ -279,7 +259,6 @@ export const useAppStore = create<AppState>((set, get) => ({
   aiCanvasLoading: false,
   modal: { type: 'none' },
   toasts: [],
-  activeJob: null,
   recentActions: [],
 
   applyBootstrap(data) {
@@ -323,7 +302,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       const res = await window.zhixu.invoke<T>(channel, payload)
       if (!res.ok) {
-        get().toast(`操作失败：${res.message}`)
+        if (res.code === 'JOB_CANCELLED') {
+          get().toast(channel === IPC_CHANNELS.SOURCE_PREVIEW_SCAN ? '已取消目录预览' :
+            channel === IPC_CHANNELS.SOURCE_CURATE_FILES ? '已取消提炼，已保存的知识仍可查看' :
+              '已取消扫描，已保存的编目仍可查看')
+        } else get().toast(`操作失败：${res.message}`)
         return null
       }
       const actionNote = describeChannelAction(channel)
@@ -725,49 +708,6 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     }),
   closeModal: () => set({ modal: { type: 'none' } }),
-  updateJobProgress(prog) {
-    set((s) => {
-      const jobType = prog.jobType === 'card_extract' ? 'card_extract' : 'folder_scan'
-      const sourceId = prog.sourceId || s.activeJob?.sourceId || ''
-      const isSameJob =
-        s.activeJob &&
-        s.activeJob.status === 'running' &&
-        s.activeJob.jobType === jobType &&
-        s.activeJob.sourceId === sourceId &&
-        prog.current >= s.activeJob.current
-      const prevLogs = isSameJob ? s.activeJob!.logs : []
-      const nowStr = new Date().toLocaleTimeString('zh-CN', { hour12: false })
-      const nextLogs =
-        prevLogs.length > 0 && prevLogs[prevLogs.length - 1].file === prog.file
-          ? prevLogs
-          : [...prevLogs.slice(-39), { idx: prog.current, file: prog.file, time: nowStr }]
-      const isDone = prog.total > 0 && prog.current >= prog.total
-      return {
-        activeJob: {
-          jobType,
-          sourceId,
-          current: prog.current,
-          total: prog.total,
-          file: prog.file,
-          status: isDone ? 'done' : 'running',
-          startedAt: isSameJob ? s.activeJob!.startedAt : Date.now(),
-          panelOpen: s.activeJob?.panelOpen ?? false,
-          logs: nextLogs
-        }
-      }
-    })
-  },
-  toggleJobPanel(open) {
-    set((s) =>
-      s.activeJob
-        ? { activeJob: { ...s.activeJob, panelOpen: open !== undefined ? open : !s.activeJob.panelOpen } }
-        : s
-    )
-  },
-  dismissJob() {
-    set({ activeJob: null })
-  },
-
   toast(message) {
     const id = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
     set((s) => ({ toasts: [...s.toasts, { id, message }] }))

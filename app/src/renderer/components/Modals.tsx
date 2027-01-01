@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { Check, Download, FolderSearch, Plus, Search, Shield, X } from 'lucide-react'
 import { baseUrl, canReuseKey, cloudConfigIssue, cloudProtocols, isCloudProtocol } from '@shared/cloud-model'
+import { DEFAULT_EXCLUDE_RULES } from '@shared/source-exclusions'
 import { IPC_CHANNELS } from '@shared/ipc/channels'
 import type {
   ExportFormat,
@@ -19,8 +20,12 @@ import type {
 import { useAppStore } from '../stores/appStore'
 import { CompositionDialog, OrganizeDialog } from './LibraryDialogs'
 import { ArchiveDesk } from './ArchiveDesk'
+import { CancelJobButton } from './CancelJobButton'
+import { isActive, useSourceJobs } from '../stores/sourceJobs'
 import { useArchive } from '../stores/archive'
 import { KnowledgeModals } from './KnowledgeModals'
+import { DocClassifyModal } from './DocClassifyModal'
+import { PlanExtractModal } from './PlanExtractModal'
 import { PersonalKnowledgeModal } from './PersonalKnowledge'
 import { OnboardingModal } from './OnboardingModal'
 import { TemplateModals } from './TemplateModals'
@@ -43,6 +48,8 @@ export const ModalsRoot: React.FC = () => {
   ) {
     return <KnowledgeModals />
   }
+  if (modal.type === 'docClassify') return <DocClassifyModal />
+  if (modal.type === 'planExtract') return <PlanExtractModal />
   if (modal.type === 'archive') return <ArchiveDesk key={modal.sourceId} sourceId={modal.sourceId} />
   if (modal.type === 'search') return <GlobalSearchModal />
   if (modal.type === 'quickModel') return <QuickModelModal />
@@ -527,34 +534,56 @@ const FolderScanModal: React.FC = () => {
   const [newProductName, setNewProductName] = useState('')
   const [creatingProduct, setCreatingProduct] = useState(products.length === 0)
   const [watchMode, setWatchMode] = useState<WatchMode>('realtime')
-  const [excludeRules, setExcludeRules] = useState('node_modules/, .git/, ~$*, .DS_Store, dist/, build/')
+  const [skipArchived, setSkipArchived] = useState(true)
+  const [excludeRules, setExcludeRules] = useState<string>(DEFAULT_EXCLUDE_RULES)
   const [pptOcr, setPptOcr] = useState(false)
+  const [ocrSupport, setOcrSupport] = useState<{ supported: boolean; warnings: string[]; platform: string } | null>(null)
+  const [ocrChecking, setOcrChecking] = useState(true)
+  const [ocrInstalling, setOcrInstalling] = useState(false)
+  const checkOcr = async () => {
+    setOcrChecking(true)
+    try {
+      const canvas = document.createElement('canvas')
+      canvas.width = 240; canvas.height = 80
+      const ctx = canvas.getContext('2d')
+      if (!ctx) { setOcrSupport(null); return }
+      ctx.fillStyle = 'white'; ctx.fillRect(0, 0, 240, 80)
+      ctx.fillStyle = 'black'; ctx.font = '32px sans-serif'; ctx.fillText('OCR 123', 10, 50)
+      const result = await invoke<{ supported: boolean; warnings: string[]; platform: string }>(IPC_CHANNELS.PPT_OCR_DETECT, { sample: canvas.toDataURL('image/png') })
+      setOcrSupport(result ?? null)
+    } catch { setOcrSupport(null) } finally { setOcrChecking(false) }
+  }
+  const installOcr = async () => { if (!window.confirm('将使用 Homebrew 下载并安装 Tesseract 及语言包。是否继续？')) return; setOcrInstalling(true); try { const result = await invoke<{ installed: boolean }>(IPC_CHANNELS.PPT_OCR_INSTALL, {}); if (result?.installed) await checkOcr() } catch { toast('OCR 安装失败，请查看日志或使用官方安装指南') } finally { setOcrInstalling(false) } }
+  React.useEffect(() => { void checkOcr() }, [])
+
   const [preview, setPreview] = useState<PreviewScanResult | null>(null)
   const [scanning, setScanning] = useState(false)
+
+  const [previewing, setPreviewing] = useState(false)
+  const [requestId, setRequestId] = useState('')
+  const active = useSourceJobs(s => s.jobs.find(j => j.requestId === requestId && isActive(j)))
+  const pending = scanning || previewing
+
+  const runPreview = async (path: string) => {
+    if (!path || pending) return
+    const id = crypto.randomUUID()
+    setRequestId(id)
+    setPreviewing(true)
+    setPreview(null)
+    const p = await invoke<PreviewScanResult>(IPC_CHANNELS.SOURCE_PREVIEW_SCAN, {
+      rootPath: path, requestId: id, recursive: true, excludeRules, skipArchived
+    })
+    setPreviewing(false)
+    if (p) setPreview(p)
+  }
 
   const pickDirectory = async () => {
     const res = await invoke<{ canceled: boolean; path: string | null }>(IPC_CHANNELS.APP_PICK_DIRECTORY)
     if (res && !res.canceled && res.path) {
       setRootPath(res.path)
-      const folderName = res.path.split(/[\\/]/).filter(Boolean).pop() || '本地资料目录'
-      setName(folderName)
-      const p = await invoke<PreviewScanResult>(IPC_CHANNELS.SOURCE_PREVIEW_SCAN, {
-        rootPath: res.path,
-        recursive: true,
-        excludeRules
-      })
-      if (p) setPreview(p)
+      setName(res.path.split(/[\\/]/).filter(Boolean).pop() || '本地资料目录')
+      await runPreview(res.path)
     }
-  }
-
-  const runPreview = async () => {
-    if (!rootPath.trim()) return
-    const p = await invoke<PreviewScanResult>(IPC_CHANNELS.SOURCE_PREVIEW_SCAN, {
-      rootPath: rootPath.trim(),
-      recursive: true,
-      excludeRules
-    })
-    if (p) setPreview(p)
   }
 
   const startScan = async () => {
@@ -581,10 +610,14 @@ const FolderScanModal: React.FC = () => {
       resolvedProductId = createdProd.id
     }
 
+    const id = crypto.randomUUID()
+    setRequestId(id)
     const res = await invoke<{
-      source: { id: string }
+      source: { id: string; mixed?: boolean }
+      alreadyMounted?: boolean
       report: { totalScanned: number; keyFilesCount: number; noiseFilesCount: number }
     }>(IPC_CHANNELS.SOURCE_CREATE, {
+      requestId: id,
       name: name.trim(),
       rootPath: rootPath.trim(),
       tier,
@@ -593,20 +626,44 @@ const FolderScanModal: React.FC = () => {
       recursive: true,
       watchMode,
       pptOcr, useAi, autoMatch, autoCreate, autoExtract,
-      excludeRules,
+      excludeRules, skipArchived,
       extractMode: 'catalog_only'
     })
     setScanning(false)
-    if (res) {
-      await bootstrap()
+    // Once the worker starts scanning, the mount exists even if the scan
+    // is cancelled. Return to that source rather than offering to add it twice.
+    if (!res) {
+      const job = useSourceJobs.getState().jobs.find(j => j.requestId === id)
+      if (job?.sourceId && useAppStore.getState().modal === modal) {
+        closeModal()
+        setKbTab('sources')
+        setPage('kb')
+      }
+      return
+    }
+    await bootstrap()
+    if (res.alreadyMounted) {
+      toast('目录已挂载，已跳过重复添加')
+      if (useAppStore.getState().modal === modal) {
+        setKbTab('sources')
+        setPage('kb')
+        if (res.source.mixed) useArchive.getState().open(res.source.id)
+        else closeModal()
+      }
+      return
+    }
+    if (useAppStore.getState().modal === modal) {
       setKbTab('sources')
       setPage('kb')
       if (tier === 'mixed') return useArchive.getState().open(res.source.id, {action:'scan'})
       setModal({ type: 'curateSource', sourceId: res.source.id })
-      toast(
-        `目录编目完成（共 ${res.report.totalScanned} 份）：已识别 ${res.report.keyFilesCount} 份核心文档，自动过滤 ${res.report.noiseFilesCount} 份原始数据/低价值文件，请勾选整理提炼`
-      )
+    } else if (tier === 'mixed') {
+      void useArchive.getState().run(res.source.id, {action:'scan'})
+      return
     }
+    toast(
+      `目录编目完成（共 ${res.report.totalScanned} 份）：已识别 ${res.report.keyFilesCount} 份核心文档，自动过滤 ${res.report.noiseFilesCount} 份原始数据/低价值文件，请勾选整理提炼`
+    )
   }
 
   return (
@@ -615,10 +672,10 @@ const FolderScanModal: React.FC = () => {
         <div className="m-head">
           <h2>指定本地目录 · 批量扫描建库</h2>
           <button className="btn ghost sm" onClick={closeModal}>
-            <X size={16} />
+            {pending ? '后台继续' : <X size={16} />}
           </button>
         </div>
-        <div className="m-body stack">
+        <fieldset className="m-body stack" style={{ border: 0, minWidth: 0 }} disabled={scanning}>
           <div className="notice blue">
             直接调用 macOS / Windows 原生文件夹选择器，递归解析 Word / Excel / PPT / PDF / MD / TXT 与多语言源码，按
             SHA-256 指纹增量提炼，<strong>绝不修改或移动用户原文件</strong>。
@@ -629,12 +686,15 @@ const FolderScanModal: React.FC = () => {
               <input
                 type="text"
                 value={rootPath}
-                onChange={(e) => setRootPath(e.target.value)}
-                onBlur={runPreview}
+                disabled={previewing}
+                onChange={(e) => { setPreview(null); setRootPath(e.target.value) }}
+                onBlur={e => {
+                  if (!e.relatedTarget?.closest('button')) void runPreview(rootPath.trim())
+                }}
                 placeholder="点击右侧按钮选择本机任意目录…"
               />
             </label>
-            <button className="btn soft" style={{ marginTop: 19 }} onClick={pickDirectory}>
+            <button className="btn soft" style={{ marginTop: 19 }} disabled={pending} onClick={pickDirectory}>
               <FolderSearch size={14} /> 浏览本机文件夹…
             </button>
           </div>
@@ -712,25 +772,53 @@ const FolderScanModal: React.FC = () => {
             <span className="subtle">新空间默认只生成档案草稿。自动提炼会读取关键文档正文，并沿用以上模型选择。</span>
           </div>}
           <div className="grid2">
-            <label className="field">
-              <span>排除规则（.gitignore 语法）</span>
-              <input type="text" value={excludeRules} onChange={(e) => setExcludeRules(e.target.value)} />
-            </label>
-            <label className="field">
-              <span>同步策略</span>
-              <select value={watchMode} onChange={(e) => setWatchMode(e.target.value as WatchMode)}>
-                <option value="realtime">实时监听变更（chokidar 防抖）</option>
-                <option value="manual">仅手动触发</option>
-              </select>
-            </label>
+            <div className="field">
+              <div className="between">
+                <label htmlFor="source-exclusions">排除规则</label>
+                <button className="btn ghost xs" disabled={previewing || (skipArchived && excludeRules === DEFAULT_EXCLUDE_RULES)}
+                  onClick={() => { setExcludeRules(DEFAULT_EXCLUDE_RULES); setSkipArchived(true); setPreview(null) }}>恢复默认</button>
+              </div>
+              <textarea id="source-exclusions" rows={3} spellCheck={false} value={excludeRules}
+                disabled={previewing} onChange={e => { setExcludeRules(e.target.value); setPreview(null) }} />
+              <span className="subtle">默认跳过 _tmp、.claude 等临时目录和 AI 工具文件。规则使用 .gitignore 语法，以逗号或换行分隔。</span>
+            </div>
+            <div className="stack gap8">
+              <label className="field">
+                <span>同步策略</span>
+                <select value={watchMode} onChange={(e) => setWatchMode(e.target.value as WatchMode)}>
+                  <option value="realtime">实时监听变更（chokidar 防抖）</option>
+                  <option value="manual">仅手动触发</option>
+                </select>
+              </label>
+              <label className="row gap6">
+                <input type="checkbox" checked={skipArchived} disabled={previewing}
+                  onChange={e => { setSkipArchived(e.target.checked); setPreview(null) }} />
+                跳过归档目录
+              </label>
+              <span className="subtle">按子目录名识别，如「项目资料归档」「Archived-2024」。预览时可核对跳过的目录。</span>
+            </div>
           </div>
           <label className="row gap6 subtle">
             <input type="checkbox" checked={pptOcr} onChange={e => setPptOcr(e.target.checked)}/>
             识别 PPT 图片文字（macOS 系统识别或本机 Tesseract，中文需相应支持）。旧版 .ppt 需 LibreOffice 转换。
           </label>
+          <div className="row gap6 subtle">
+            <span>{ocrChecking ? '正在检测 OCR 环境…' : ocrSupport ? (ocrSupport.supported ? 'OCR 环境可用' : '未检测到可用的 OCR') : 'OCR 环境检测失败'}</span>
+            <button type="button" className="btn ghost xs" disabled={ocrChecking} onClick={() => void checkOcr()}>重新检测</button>
+            {ocrSupport && !ocrSupport.supported && ocrSupport.platform === 'darwin' && <button type="button" className="btn ghost xs" disabled={ocrInstalling} onClick={() => void installOcr()}>{ocrInstalling ? '安装中…' : '安装 OCR（Homebrew）'}</button>}
+            </div>
+            {ocrSupport?.warnings.map(warning => <span className="subtle" key={warning}>{warning}</span>)}
+            {ocrSupport && !ocrSupport.supported && <span className="subtle">手动安装指南：https://tesseract-ocr.github.io/tessdoc/Installation.html，安装后重新检测。</span>}
           {preview && (
-            <div className="card card-pad stack gap6" style={{ background: '#f9fbff' }}>
-              <strong>扫描预览：共发现 {preview.totalFiles} 份可解析文件（预估耗时 {preview.estimatedSeconds}s）</strong>
+            <div className="card card-pad stack gap6">
+              <strong>扫描预览 · 共发现 {preview.totalFiles} 份可解析文件（预估耗时 {preview.estimatedSeconds}s）</strong>
+              {skipArchived && (preview.skippedArchiveDirs?.length
+                ? <details className="source-exclusions">
+                    <summary>已跳过 {preview.skippedArchiveCount ?? preview.skippedArchiveDirs.length} 个归档目录
+                      {(preview.skippedArchiveCount || 0) > 12 && '（展示前 12 个）'}</summary>
+                    {preview.skippedArchiveDirs.slice(0, 12).map(path => <div className="mono" key={path}>{path}</div>)}
+                  </details>
+                : <span className="subtle">已跳过 {preview.skippedArchiveCount || 0} 个归档目录</span>)}
               <div className="row wrap gap6">
                 <span className="pill">Word {preview.stats.docx}</span>
                 <span className="pill">Excel {preview.stats.xlsx}</span>
@@ -742,14 +830,18 @@ const FolderScanModal: React.FC = () => {
               </div>
             </div>
           )}
-        </div>
+        </fieldset>
         <div className="m-foot">
-          <button className="btn" onClick={closeModal}>
-            取消
-          </button>
-          <button className="btn solid" disabled={scanning} onClick={startScan}>
-            {scanning ? '正在挂载…' : tier === 'mixed' ? '挂载并智能归档 →' : '挂载目录并进入整理工作流 →'}
-          </button>
+          {pending && <span className="subtle ellipsis" style={{ marginRight: 'auto' }} role="status">
+            {previewing ? '正在预览目录' : '正在挂载目录'}　{active?.file}
+          </span>}
+          <button className="btn" onClick={closeModal}>{pending ? '后台继续' : '关闭'}</button>
+          <CancelJobButton job={active} />
+          {!pending && <button className="btn" disabled={!rootPath.trim()}
+            onClick={() => runPreview(rootPath.trim())}>{preview ? '重新预览' : '预览目录'}</button>}
+          {!pending && <button className="btn solid" onClick={startScan}>
+            {tier === 'mixed' ? '挂载并智能归档 →' : '挂载目录并进入整理工作流 →'}
+          </button>}
         </div>
       </div>
     </div>

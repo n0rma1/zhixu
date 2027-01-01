@@ -63,7 +63,7 @@ export interface ArchiveReport {
 }
 export type ArchiveAction =
   | {action:'enable'; useAi:boolean}
-  | {action:'list'|'scan'|'pause'|'resume'}
+  | {action:'list'|'scan'|'pause'|'resume'|'cancel'}
   | {action:'apply'; rows:Assignment[]; extract:boolean}
   | {action:'undo'; id:string}
   | {action:'settings'; settings:ArchiveSettings}

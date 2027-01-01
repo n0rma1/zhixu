@@ -14,6 +14,7 @@ import { PlanPage } from './pages/PlanPage'
 import { ProjectDetailPage, ProjectsPage } from './pages/ProjectsPage'
 import { StudioPage } from './pages/StudioPage'
 import { TemplatesPage } from './pages/TemplatesPage'
+import { observeSourceJobs } from './stores/sourceJobs'
 import { useArchive, type ArchiveProgress } from './stores/archive'
 import { useAppStore } from './stores/appStore'
 
@@ -39,7 +40,6 @@ export const App: React.FC = () => {
     setPage,
     toggleDrawer,
     setModal,
-    updateJobProgress,
     toast
   } = useAppStore()
 
@@ -77,15 +77,15 @@ export const App: React.FC = () => {
         const progress = p as ArchiveProgress
         if (useArchive.getState().sourceId === progress.sourceId) useArchive.setState({progress})
       }),
-      window.zhixu.on(IPC_EVENTS.JOB_PROGRESS, (p) => {
-        const prog = p as {
-          jobType?: 'folder_scan' | 'card_extract'
-          sourceId?: string
-          current: number
-          total: number
-          file: string
+      observeSourceJobs((job, restored) => {
+        if (job.jobType === 'folder_preview') return
+        if (restored || job.status === 'cancelled' || job.status === 'failed') void bootstrap()
+        if (job.jobType === 'archive_scan') {
+          const archive = useArchive.getState()
+          if (!archive.busy && archive.sourceId === job.sourceId) {
+            void archive.run(job.sourceId, { action: 'list' })
+          }
         }
-        updateJobProgress(prog)
       }),
       window.zhixu.on(IPC_EVENTS.KB_QUEUE_UPDATED, (event) => {
         if ((event as {archive?:boolean})?.archive && useArchive.getState().busy) return

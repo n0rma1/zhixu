@@ -25,6 +25,8 @@ import type {
   KnowledgeCardType,
   Template
 } from '@shared/types/domain'
+import { CancelJobButton } from './CancelJobButton'
+import { jobPercent, useRunningJob, useSourceJobs } from '../stores/sourceJobs'
 import { useAppStore } from '../stores/appStore'
 import { DocumentViewer } from './DocumentViewer'
 
@@ -49,8 +51,7 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
   const {
     sources,
     openProject,
-    activeJob,
-    toggleJobPanel,
+    modal,
     closeModal,
     setPage,
     setKbTab,
@@ -59,10 +60,8 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
     toast
   } = useAppStore()
   const source = sources.find((s) => s.id === sourceId)
-  const runningHere =
-    activeJob && activeJob.sourceId === sourceId && activeJob.status === 'running'
-      ? activeJob
-      : null
+  const runningHere = useRunningJob(sourceId)
+  const showPanel = useSourceJobs(s => s.showPanel)
 
   const [files, setFiles] = useState<CatalogedFile[]>([])
   const [loading, setLoading] = useState(true)
@@ -108,7 +107,12 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
   }
 
   useEffect(() => {
-    loadFiles()
+    void loadFiles()
+    // Include jobs started elsewhere or restored after reloading the window.
+    return useSourceJobs.subscribe(({ jobs }, previous) => {
+      const ended = jobs.find(j => j.sourceId === sourceId && ['cancelled', 'failed', 'done'].includes(j.status))
+      if (ended && !previous.jobs.includes(ended)) void loadFiles()
+    })
   }, [sourceId])
 
   const triggerResync = async () => {
@@ -119,7 +123,6 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
     setResyncing(false)
     if (res) {
       await bootstrap()
-      await loadFiles()
       toast(
         `编目已刷新：共 ${res.report.totalScanned} 份，识别 ${res.report.keyFilesCount} 份核心文档`
       )
@@ -185,6 +188,7 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
     setCurating(false)
     if (res) {
       await bootstrap()
+      if (useAppStore.getState().modal !== modal) return
       closeModal()
       setKbTab(res.report.detectedConflicts > 0 ? 'review' : 'cards')
       setPage('kb')
@@ -208,36 +212,16 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
             <div className="notice amber stack gap6">
               <div className="between wrap">
                 <strong>
-                  {runningHere.jobType === 'card_extract' ? 'AI 知识整理提炼中' : '目录分级编目中'}：
-                  {runningHere.current} / {runningHere.total} 份（
-                  {runningHere.total > 0
-                    ? Math.round((runningHere.current / runningHere.total) * 100)
-                    : 0}
-                  %）
+                  {runningHere.jobType === 'card_extract' ? 'AI 知识整理提炼中' : '目录分级编目中'}
+                  {runningHere.total > 0 && ` · 第 ${runningHere.current} / ${runningHere.total} 份`}
                 </strong>
-                <button
-                  type="button"
-                  className="btn ghost xs"
-                  onClick={() => {
-                    closeModal()
-                    toggleJobPanel(true)
-                  }}
-                >
-                  最小化到右下角进度面板
-                </button>
+                <button type="button" className="btn ghost xs" onClick={() => {
+                  closeModal()
+                  showPanel(runningHere.jobId)
+                }}>收起并查看后台日志</button>
               </div>
-              <div className="progress">
-                <i
-                  style={{
-                    width: `${
-                      runningHere.total > 0
-                        ? Math.round((runningHere.current / runningHere.total) * 100)
-                        : 0
-                    }%`
-                  }}
-                />
-              </div>
-              <div className="mono subtle ellipsis">当前处理：{runningHere.file}</div>
+              <div className="progress"><i style={{ width: jobPercent(runningHere) + '%' }} /></div>
+              <div className="mono subtle ellipsis">当前处理　{runningHere.file}</div>
             </div>
           )}
 
@@ -326,7 +310,7 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
                 <span className="subtle">
                   当前目录尚未完成新版分级编目（0 份记录），点击右侧按钮刷新编目即可加载文件清单。
                 </span>
-                <button className="btn solid sm" disabled={resyncing} onClick={triggerResync}>
+                <button className="btn solid sm" disabled={resyncing || curating || !!runningHere} onClick={triggerResync}>
                   <RefreshCw size={13} /> {resyncing ? '正在刷新编目…' : '立即刷新目录编目'}
                 </button>
               </div>
@@ -388,25 +372,14 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
           <span className="subtle" style={{ marginRight: 'auto' }}>
             已勾选 <strong>{selectedIds.size}</strong> 份文档进行提炼整理
           </span>
-          <button
-            className="btn"
-            onClick={() => {
-              closeModal()
-              if (curating || runningHere) toggleJobPanel(true)
-            }}
-          >
-            {curating || runningHere ? '后台继续运行' : '稍后整理'}
+          <button className="btn" onClick={closeModal}>
+            {curating || resyncing || runningHere ? '后台继续运行' : '稍后整理'}
           </button>
-          <button
-            className="btn solid"
-            disabled={curating || Boolean(runningHere) || selectedIds.size === 0}
-            onClick={runCuration}
-          >
-            <Sparkles size={14} />{' '}
-            {curating || runningHere
-              ? '正在后台处理中…'
-              : `开始 AI 整理提炼 (${selectedIds.size} 份)`}
-          </button>
+          {runningHere ? <CancelJobButton job={runningHere} /> :
+            <button className="btn solid" disabled={resyncing || curating || selectedIds.size === 0}
+              onClick={runCuration}>
+              <Sparkles size={14} /> {curating ? '正在提炼…' : `开始 AI 整理提炼 (${selectedIds.size} 份)`}
+            </button>}
         </div>
       </div>
     </div>
@@ -743,6 +716,7 @@ const DocViewerModal: React.FC<{ rawFileId: string; anchor?: string }> = ({ rawF
   }, [rawFileId])
 
   const file = payload?.file
+  const docJob = useRunningJob(file?.sourceId)
   const fileName = file ? file.relPath.split('/').pop() || file.relPath : '关键文档'
 
   const visibleChunks = useMemo(() => {
@@ -787,6 +761,7 @@ const DocViewerModal: React.FC<{ rawFileId: string; anchor?: string }> = ({ rawF
 
   const curateThisDoc = async () => {
     if (!file) return
+    const docModal = useAppStore.getState().modal
     setCuratingDoc(true)
     const res = await invoke<{ report: ExtractionReport }>(
       IPC_CHANNELS.SOURCE_CURATE_FILES,
@@ -799,6 +774,7 @@ const DocViewerModal: React.FC<{ rawFileId: string; anchor?: string }> = ({ rawF
     setCuratingDoc(false)
     if (res) {
       await bootstrap()
+      if (useAppStore.getState().modal !== docModal) return
       closeModal()
       setPage('kb')
       setKbTab(res.report.detectedConflicts ? 'review' : 'cards')
@@ -889,7 +865,11 @@ const DocViewerModal: React.FC<{ rawFileId: string; anchor?: string }> = ({ rawF
                   {file.docReason ? ` · ${file.docReason}` : ''}
                 </span>
               </div>
-              <DocumentViewer preview={payload.richPreview} page={Number(anchor?.match(/(?:^|\s)(?:P|第)\s*(\d+)/i)?.[1]) || 1}/>
+              <DocumentViewer
+                preview={payload.richPreview}
+                page={Number(anchor?.match(/(?:^|\s)(?:P|第)\s*(\d+)/i)?.[1]) || 1}
+                basePath={file.absPath}
+              />
             </>
           ) : (
             <>
@@ -979,13 +959,13 @@ const DocViewerModal: React.FC<{ rawFileId: string; anchor?: string }> = ({ rawF
             >
               <LayoutTemplate size={13} /> {extractingTpl ? '解析模板中…' : '提取为六要素模板'}
             </button>
-            <button
+            {docJob ? <CancelJobButton job={docJob} /> : <button
               className="btn sm"
               disabled={!payload || !!file?.projectReference || curatingDoc}
               onClick={curateThisDoc}
             >
               <Sparkles size={13} /> {file?.projectReference ? '项目引用 · 不提炼' : curatingDoc ? '精炼中…' : '精炼为知识卡片'}
-            </button>
+            </button>}
           </div>
           <div className="row gap8">
             <button className="btn" onClick={closeModal}>

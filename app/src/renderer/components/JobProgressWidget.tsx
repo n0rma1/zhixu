@@ -10,29 +10,81 @@ import {
   Sparkles,
   X
 } from 'lucide-react'
+import { CancelJobButton } from './CancelJobButton'
+import { isActive, isCancelling, jobPercent, useSourceJobs, type SourceJob } from '../stores/sourceJobs'
 import { useAppStore } from '../stores/appStore'
 import { useArchive } from '../stores/archive'
+import { useDocClassification } from '../stores/docClassification'
 import { useOrganization } from '../stores/organization'
 import { usePersonalExtraction } from '../stores/personalExtraction'
 
 export const JobProgressWidget: React.FC = () => (
   <div className="job-widget-wrap">
-    <ArchivePill />
-    <SourceJob />
+    <SourceQueue />
     <PersonalExtractionPill />
     <OrganizationPill />
+    <ClassificationPill />
   </div>
 )
 
-function ArchivePill() {
-  const { sourceId, busy, report, open, progress, error } = useArchive()
+const labels = {
+  card_extract: '知识提炼',
+  folder_scan: '目录扫描',
+  folder_preview: '目录预览',
+  archive_scan: '智能归档'
+}
+const states = {
+  running: '处理中', cancelling: '取消中', cancelled: '已取消',
+  failed: '失败', paused: '已暂停', done: '已完成'
+}
+
+function progressText(job: SourceJob) {
+  if (isCancelling(job)) return '取消中'
+  if (job.status !== 'running') return states[job.status]
+  return job.total ? `第 ${job.current}/${job.total} 份` : '准备中'
+}
+
+function SourceQueue() {
+  const { jobs, panelId, showPanel, dismiss } = useSourceJobs()
+  const { sourceId, busy, report, open, run, error, action } = useArchive()
   const { modal, sources } = useAppStore()
-  if (!sourceId || modal.type === 'archive' || !sources.some(s=>s.id === sourceId)) return null
-  const state = busy ? (progress ? progress.current + ' / ' + progress.total : '分析中')
-    : error ? '待重试' : report?.paused ? '已暂停' : '查看结果'
-  return <button className="job-pill" title={progress?.file} onClick={()=>open(sourceId)}>
-    {busy ? <Loader2 className="spin" size={14}/> : <FolderSearch size={14}/>} 智能归档 · {state}<ChevronUp size={14}/>
-  </button>
+  const expanded = jobs.find(j => j.jobId === panelId)
+  const archive = jobs.find(j => j.jobType === 'archive_scan' && j.sourceId === sourceId)
+  const source = sources.find(s => s.id === sourceId)
+  const archiveLabel = action === 'cancel' ? '取消中' : archive && isActive(archive) ? progressText(archive)
+    : busy ? '处理中' : error ? '待重试' : report?.paused ? '已暂停'
+    : archive?.status === 'cancelled' ? '已取消' : '查看结果'
+  return <>
+    {expanded && <JobPanel job={expanded} />}
+    {source && modal.type !== 'archive' && <div className="job-pill with-actions">
+      <button title={archive?.file} onClick={() => open(sourceId)}>
+        {busy || archive && isActive(archive) ? <Loader2 className="spin" size={14}/> : <FolderSearch size={14}/>}
+        智能归档 · <span className="ellipsis">{source.name}</span> · {archiveLabel}<ChevronUp size={14}/>
+      </button>
+      <CancelJobButton job={archive} />
+      {!busy && report?.paused && (!archive || !isActive(archive)) &&
+        <button className="btn danger sm" onClick={() => void run(sourceId, { action: 'cancel' })}>取消扫描</button>}
+    </div>}
+    {jobs.map(job => {
+      const isArchive = job.jobType === 'archive_scan'
+      if (isArchive && job.sourceId === sourceId && source) return null
+      const Icon = job.status === 'done' ? CheckCircle2 : job.status === 'failed' ? AlertCircle :
+        job.status === 'paused' ? PauseCircle : job.jobType === 'card_extract' ? Sparkles : FolderSearch
+      return <div className={'job-pill with-actions' + (job.status === 'done' ? ' done' : '')} key={job.jobId}>
+        <button type="button" title={job.name + ' · ' + (job.file || '查看进度')}
+          onClick={() => isArchive ? open(job.sourceId) : showPanel(panelId === job.jobId ? '' : job.jobId)}>
+          <Icon size={14} />
+          {labels[job.jobType]} · <span className="ellipsis">{job.name}</span> · {progressText(job)}
+          {isActive(job) && job.total > 0 && <span className="job-pill-bar">
+            <i style={{ width: jobPercent(job) + '%' }} />
+          </span>}
+          {panelId === job.jobId ? <ChevronDown size={13} /> : <ChevronUp size={13} />}
+        </button>
+        {isActive(job) ? <CancelJobButton job={job} /> :
+          <button className="job-pill-close" onClick={() => dismiss(job.jobId)} aria-label="关闭结果提示"><X size={12} /></button>}
+      </div>
+    })}
+  </>
 }
 
 function OrganizationPill() {
@@ -44,6 +96,20 @@ function OrganizationPill() {
     {job.status === 'running' ? <Loader2 className="spin" size={14}/> : <Sparkles size={14}/>}
     AI 智能整理 · {job.completed}/{job.batches.length} 批 · {status}<ChevronUp size={14}/>
   </button>
+}
+
+function ClassificationPill() {
+  const job = useDocClassification((s) => s.job)
+  const { modal, setModal } = useAppStore()
+  if (!job || modal.type === 'docClassify') return null
+  const status = { ready: '待开始', running: '分类中', failed: '待重试', done: '待确认' }[job.status]
+  return (
+    <button type="button" className="job-pill" onClick={() => setModal({ type: 'docClassify' })}>
+      {job.status === 'running' ? <Loader2 className="spin" size={14}/> : <Sparkles size={14}/>}
+      AI 重新分类 · {job.completed}/{job.batches.length} 批 · {status}
+      <ChevronUp size={14}/>
+    </button>
+  )
 }
 
 function PersonalExtractionPill() {
@@ -88,176 +154,82 @@ function PersonalExtractionPill() {
   )
 }
 
-function SourceJob() {
-  const { activeJob, sources, conflicts, toggleJobPanel, dismissJob, setModal, setPage, setKbTab } =
-    useAppStore()
+function JobPanel({ job }: { job: SourceJob }) {
+  const { sources, conflicts, setModal, setPage, setKbTab } = useAppStore()
+  const { showPanel, dismiss } = useSourceJobs()
   const [, setTick] = useState(0)
+  const running = isActive(job)
+  const isDone = job.status === 'done'
+  const pct = jobPercent(job)
 
   useEffect(() => {
-    if (!activeJob || activeJob.status !== 'running') return
+    if (!running) return
     const timer = window.setInterval(() => setTick((t) => t + 1), 1000)
     return () => window.clearInterval(timer)
-  }, [activeJob?.status])
-
-  if (!activeJob) return null
-
-  const source = sources.find((s) => s.id === activeJob.sourceId)
-  const isCurate = activeJob.jobType === 'card_extract'
-  const isDone = activeJob.status === 'done'
-  const pct =
-    activeJob.total > 0 ? Math.min(100, Math.round((activeJob.current / activeJob.total) * 100)) : 0
-  const elapsedSec = Math.max(0, Math.floor((Date.now() - activeJob.startedAt) / 1000))
-  const jobLabel = isCurate ? 'AI 知识整理提炼' : '目录分级编目'
+  }, [running])
 
   return (
-    <>
-      {activeJob.panelOpen && (
-        <section className="job-panel">
-          <div className="job-panel-head">
-            <div className="row gap8">
-              {isDone ? (
-                <CheckCircle2 size={15} style={{ color: 'var(--green-text)' }} />
-              ) : (
-                <Loader2 size={15} className="spin" style={{ color: 'var(--brand-text)' }} />
-              )}
-              <div className="col">
-                <strong style={{ fontSize: 13 }}>
-                  {jobLabel} · {source?.name || '本地目录'}
-                </strong>
-                <span className="subtle">
-                  {isDone
-                    ? `已完成全部 ${activeJob.total} 份文件处理`
-                    : `后台运行中 · 已耗时 ${elapsedSec}s`}
-                </span>
-              </div>
-            </div>
-            <div className="row gap4">
-              <button
-                type="button"
-                className="btn ghost xs"
-                onClick={() => toggleJobPanel(false)}
-                title="收起为右下角胶囊"
-              >
-                <ChevronDown size={14} /> 收起
-              </button>
-              {isDone && (
-                <button
-                  type="button"
-                  className="btn ghost xs"
-                  onClick={dismissJob}
-                  title="关闭提示"
-                >
-                  <X size={14} />
-                </button>
-              )}
-            </div>
+    <section className="job-panel">
+      <div className="job-panel-head">
+        <div className="row gap8" style={{ minWidth: 0 }}>
+          {running ? <Loader2 size={15} className="spin" /> : isDone ?
+            <CheckCircle2 size={15} style={{ color: 'var(--green-text)' }} /> : <AlertCircle size={15} />}
+          <div className="col" style={{ minWidth: 0 }}>
+            <strong className="ellipsis" title={job.name} style={{ fontSize: 13 }}>
+              {labels[job.jobType]} · {job.name}
+            </strong>
+            <span className="subtle">
+              {progressText(job)}
+              {running && ` · 已耗时 ${Math.max(0, Math.floor((Date.now() - job.startedAt) / 1000))}s`}
+              {job.status === 'cancelled' && job.sourceId && ' · 已保存的结果将保留'}
+            </span>
           </div>
-
-          <div className="job-panel-body stack gap10">
-            <div className="stack gap6">
-              <div className="between" style={{ fontSize: 12 }}>
-                <span className="muted">
-                  进度：<strong>{activeJob.current}</strong> / {activeJob.total} 份
-                </span>
-                <strong className="mono" style={{ color: 'var(--brand-text)' }}>
-                  {pct}%
-                </strong>
-              </div>
-              <div className="progress" style={{ height: 7 }}>
-                <i
-                  style={{
-                    width: `${pct}%`,
-                    background: isDone ? 'var(--green)' : 'var(--brand)'
-                  }}
-                />
-              </div>
-              <div className="mono subtle ellipsis" title={activeJob.file}>
-                {isDone ? '最后处理：' : '当前处理：'}
-                {activeJob.file}
-              </div>
-            </div>
-
-            <div className="sub-panel" style={{ maxHeight: 170, overflowY: 'auto', gap: 4 }}>
-              <span className="subtle" style={{ fontWeight: 600 }}>
-                实时处理日志（最近 {activeJob.logs.length} 条）：
+        </div>
+        <div className="row gap4">
+          <button type="button" className="btn ghost xs" onClick={() => showPanel('')}>
+            <ChevronDown size={14} /> 收起
+          </button>
+          {!running && <button type="button" className="btn ghost xs"
+            onClick={() => dismiss(job.jobId)} title="关闭提示"><X size={14} /></button>}
+        </div>
+      </div>
+      <div className="job-panel-body stack gap10">
+        {job.total > 0 && <div className="progress" style={{ height: 7 }}>
+          <i style={{ width: pct + '%', background: isDone ? 'var(--green)' : 'var(--brand)' }} />
+        </div>}
+        <div className="mono subtle ellipsis" title={job.file}>
+          {running ? '当前处理' : '最后处理'}　{job.file || '正在统计文件'}
+        </div>
+        {!!job.logs.length && <div className="sub-panel" style={{ maxHeight: 170, overflowY: 'auto', gap: 4 }}>
+          <span className="subtle" style={{ fontWeight: 600 }}>最近 {job.logs.length} 条处理记录</span>
+          {[...job.logs].reverse().map((l, i) => (
+            <div key={i} className="between gap6" style={{ fontSize: 11.5 }}>
+              <span className="mono ellipsis flex1" title={l.file}>
+                {l.idx > 0 && `[${l.idx}/${job.total}] `}{l.file}
               </span>
-              {[...activeJob.logs].reverse().map((l) => (
-                <div key={`${l.idx}_${l.file}`} className="between gap6" style={{ fontSize: 11.5 }}>
-                  <span className="mono ellipsis flex1" title={l.file}>
-                    [{l.idx}/{activeJob.total}] {l.file}
-                  </span>
-                  <span className="mono subtle" style={{ flexShrink: 0 }}>
-                    {l.time}
-                  </span>
-                </div>
-              ))}
+              <span className="mono subtle" style={{ flexShrink: 0 }}>{l.time}</span>
             </div>
-
-            <div className="row wrap gap6" style={{ justifyContent: 'flex-end' }}>
-              {activeJob.sourceId && (
-                <button
-                  type="button"
-                  className="btn soft sm"
-                  onClick={() => {
-                    toggleJobPanel(false)
-                    setModal({ type: 'curateSource', sourceId: activeJob.sourceId })
-                  }}
-                >
-                  <Sparkles size={13} /> 打开整理与提炼工作流
-                </button>
-              )}
-              <button
-                type="button"
-                className="btn solid sm"
-                onClick={() => {
-                  toggleJobPanel(false)
-                  setPage('kb')
-                  setKbTab(conflicts.length > 0 ? 'review' : 'cards')
-                }}
-              >
-                {conflicts.length > 0 ? `处理知识冲突 (${conflicts.length})` : '查看已归纳知识'}
-              </button>
-            </div>
-          </div>
-        </section>
-      )}
-
-      {/* Always-accessible Clickable Bottom-Right Pill */}
-      <button
-        type="button"
-        className={`job-pill ${isDone ? 'done' : ''}`}
-        onClick={() => toggleJobPanel()}
-        title="点击展开查看后台整理/编目实时进度"
-      >
-        {isDone ? (
-          <CheckCircle2 size={14} style={{ color: 'var(--green-text)', flexShrink: 0 }} />
-        ) : isCurate ? (
-          <Sparkles size={14} style={{ color: 'var(--brand-text)', flexShrink: 0 }} />
-        ) : (
-          <FolderSearch size={14} style={{ color: 'var(--brand-text)', flexShrink: 0 }} />
-        )}
-        <span className="ellipsis" style={{ maxWidth: 230 }}>
-          {isDone
-            ? `${jobLabel}完成 (${activeJob.total}/${activeJob.total})`
-            : `${jobLabel} ${activeJob.current}/${activeJob.total} (${pct}%)`}
-        </span>
-        <span className="job-pill-bar">
-          <i style={{ width: `${pct}%` }} />
-        </span>
-        {activeJob.panelOpen ? <ChevronDown size={13} /> : <ChevronUp size={13} />}
-        {isDone && (
-          <span
-            className="job-pill-close"
-            onClick={(e) => {
-              e.stopPropagation()
-              dismissJob()
-            }}
-            title="关闭"
-          >
-            <X size={12} />
-          </span>
-        )}
-      </button>
-    </>
+          ))}
+        </div>}
+        <div className="row wrap gap6" style={{ justifyContent: 'flex-end' }}>
+          <CancelJobButton job={job} />
+          {sources.some(s => s.id === job.sourceId) && (
+            <button type="button" className="btn soft sm"
+              onClick={() => {
+                showPanel('')
+                setModal({ type: 'curateSource', sourceId: job.sourceId })
+              }}>查看目录与整理工作流</button>
+          )}
+          {job.jobType === 'card_extract' && <button type="button" className="btn solid sm"
+            onClick={() => {
+              showPanel('')
+              setPage('kb')
+              setKbTab(conflicts.length > 0 ? 'review' : 'cards')
+            }}>
+            {conflicts.length > 0 ? `处理知识冲突 (${conflicts.length})` : '查看已归纳知识'}
+          </button>}
+        </div>
+      </div>
+    </section>
   )
 }
