@@ -52,7 +52,7 @@ process.parentPort.on('message', (event) => {
       async (enc) => requestMainSecret('decrypt', enc),
       data.appVersion
     )
-    service.startWatchers()
+    service.startBackgroundSync()
 
     mainPort.on('message', async (msgEvt) => {
       const msg = msgEvt.data as WorkerRpcRequest | SecretReplyMessage

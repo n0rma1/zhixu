@@ -14,9 +14,12 @@ import {
   Minimize2,
   RefreshCw,
   Sparkles,
+  Unlink,
   X
 } from 'lucide-react'
 import { IPC_CHANNELS } from '@shared/ipc/channels'
+import { unbindConfirmTitle } from '@shared/source-actions'
+import { TIER_LABELS } from '@shared/constants/playbooks'
 import type {
   CatalogedFile,
   DocumentPreviewPayload,
@@ -26,13 +29,15 @@ import type {
   Template
 } from '@shared/types/domain'
 import { CancelJobButton } from './CancelJobButton'
-import { jobPercent, useRunningJob, useSourceJobs } from '../stores/sourceJobs'
+import { jobPercent, isActive, useRunningJob, useSourceJobs } from '../stores/sourceJobs'
 import { useAppStore } from '../stores/appStore'
+import { useArchive } from '../stores/archive'
 import { DocumentViewer } from './DocumentViewer'
 
 export const KnowledgeModals: React.FC = () => {
   const { modal } = useAppStore()
   if (modal.type === 'curateSource') return <CurateSourceModal sourceId={modal.sourceId} />
+  if (modal.type === 'unbindToMixed') return <UnbindToMixedModal sourceId={modal.sourceId} />
   if (modal.type === 'confirmCard') return <ConfirmCardModal cardId={modal.cardId} />
   if (modal.type === 'batchConfirmCards') return <BatchConfirmCardsModal cardIds={modal.cardIds} />
   if (modal.type === 'editCard') return <EditCardModal cardId={modal.cardId} />
@@ -72,6 +77,7 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [useLlm, setUseLlm] = useState(true)
   const [curating, setCurating] = useState(false)
+  const [presyncing, setPresyncing] = useState(false)
 
   const loadFiles = async () => {
     setLoading(true)
@@ -115,11 +121,28 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
     })
   }, [sourceId])
 
+  // 打开弹窗时先静默做一次 0 Token 本地增量编目（强制 useLlm:false，绝不静默调用大模型），
+  // 若目录有新变更，folder_scan 任务结束后上方的订阅会自动刷新文件清单。
+  useEffect(() => {
+    if (useSourceJobs.getState().jobs.some(j => j.sourceId === sourceId && isActive(j))) return
+    let cancelled = false
+    setPresyncing(true)
+    window.zhixu
+      .invoke(IPC_CHANNELS.SOURCE_SYNC_NOW, { id: sourceId, extractMode: 'catalog_only', useLlm: false })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setPresyncing(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [sourceId])
+
   const triggerResync = async () => {
     setResyncing(true)
     const res = await invoke<{
       report: { totalScanned: number; keyFilesCount: number; noiseFilesCount: number }
-    }>(IPC_CHANNELS.SOURCE_SYNC_NOW, { id: sourceId, extractMode: 'catalog_only' })
+    }>(IPC_CHANNELS.SOURCE_SYNC_NOW, { id: sourceId, extractMode: 'catalog_only', useLlm: false })
     setResyncing(false)
     if (res) {
       await bootstrap()
@@ -201,7 +224,7 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
     <div className="modal-backdrop" onClick={closeModal}>
       <div className="modal-box xl" onClick={(e) => e.stopPropagation()}>
         <div className="m-head">
-          <h2>知识整理与提炼工作流 · {source?.name || '本地目录'}</h2>
+          <h2>整理与提炼 · {source?.name || '本地目录'}</h2>
           <button className="btn ghost sm" onClick={closeModal}>
             <X size={16} />
           </button>
@@ -370,6 +393,7 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
 
         <div className="m-foot">
           <span className="subtle" style={{ marginRight: 'auto' }}>
+            {presyncing && <span>正在同步最新文件… · </span>}
             已勾选 <strong>{selectedIds.size}</strong> 份文档进行提炼整理
           </span>
           <button className="btn" onClick={closeModal}>
@@ -380,6 +404,58 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
               onClick={runCuration}>
               <Sparkles size={14} /> {curating ? '正在提炼…' : `开始 AI 整理提炼 (${selectedIds.size} 份)`}
             </button>}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** 「解绑原空间并更新为混合目录」应用内确认弹窗（替代原生 confirm，兼容浅色 / 暗色主题）。 */
+const UnbindToMixedModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
+  const { sources, closeModal, toast } = useAppStore()
+  const source = sources.find((s) => s.id === sourceId)
+  const [confirming, setConfirming] = useState(false)
+
+  if (!source) return null
+
+  const confirm = () => {
+    setConfirming(true)
+    toast('已解绑原空间，正在切换为混合目录的智能归档工作台…')
+    useArchive.getState().open(sourceId, { action: 'enable', useAi: false })
+  }
+
+  return (
+    <div className="modal-backdrop" onClick={closeModal}>
+      <div className="modal-box" onClick={(e) => e.stopPropagation()}>
+        <div className="m-head">
+          <h2>{unbindConfirmTitle(source.tier)}</h2>
+          <button className="btn ghost sm" onClick={closeModal}>
+            <X size={16} />
+          </button>
+        </div>
+        <div className="m-body stack">
+          <div className="notice amber">
+            即将把目录 <strong>{source.name}</strong> 从「{TIER_LABELS[source.tier]}」单一空间绑定切换为混合目录：
+          </div>
+          <ul className="stack gap8" style={{ margin: 0, paddingLeft: 18, fontSize: 13, lineHeight: 1.7 }}>
+            <li>
+              不会移动或修改磁盘上的任何原文件；已有知识卡片保持原有空间归属不变，历史交付物引用快照保持完好。
+            </li>
+            <li>
+              转换后目录入口变为「智能归档工作台」：新文件将按内容自动初筛分流到项目 / 产品 / 个人空间并给出归档建议（首次分析仅用本机规则，可在归档设置中启用模型）。
+            </li>
+            <li>
+              当前版本暂不支持一键切回单一空间绑定；如需恢复，可在「⋯」更多菜单中移除挂载后重新按原空间类型挂载目录。
+            </li>
+          </ul>
+        </div>
+        <div className="m-foot">
+          <button className="btn" onClick={closeModal}>
+            取消
+          </button>
+          <button className="btn solid" disabled={confirming} onClick={confirm}>
+            <Unlink size={14} /> {confirming ? '正在切换…' : '确认解绑并进入智能归档工作台'}
+          </button>
         </div>
       </div>
     </div>

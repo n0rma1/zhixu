@@ -218,7 +218,7 @@ function JobPanel({ job }: { job: SourceJob }) {
               onClick={() => {
                 showPanel('')
                 setModal({ type: 'curateSource', sourceId: job.sourceId })
-              }}>查看目录与整理工作流</button>
+              }}>打开整理与提炼</button>
           )}
           {job.jobType === 'card_extract' && <button type="button" className="btn solid sm"
             onClick={() => {

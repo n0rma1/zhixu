@@ -307,7 +307,7 @@ export const ProjectDetailPage: React.FC = () => {
                   className="btn soft xs"
                   onClick={() => s.mixed ? useArchive.getState().open(s.id) : setModal({ type: 'curateSource', sourceId: s.id })}
                 >
-                  <Sparkles size={12} /> 整理提炼
+                  <Sparkles size={12} /> 整理与提炼
                 </button>
                 <button className="btn xs" disabled={running} onClick={() => s.mixed ? useArchive.getState().open(s.id,{action:'scan'}) : resync(s.id)}>
                   <RefreshCw size={12} /> 同步

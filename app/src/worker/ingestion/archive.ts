@@ -32,7 +32,10 @@ const assignment = z.object({
   reference: z.boolean().optional(), lock: z.boolean().optional(), alias: z.string().trim().max(80).optional()
 })
 const action = z.discriminatedUnion('action', [
-  z.object({ action:z.literal('list') }), z.object({ action:z.literal('scan') }),
+  z.object({ action:z.literal('list') }),
+  // `localOnly` marks background auto-triggered scans (watcher callback / timed
+  // fallback): strictly zero-token — rule-based screening only, never drain.
+  z.object({ action:z.literal('scan'), localOnly:z.boolean().optional() }),
   z.object({ action:z.literal('cancel') }), z.object({ action:z.literal('pause') }), z.object({ action:z.literal('resume') }),
   z.object({ action:z.literal('undo'), id:text }),
   z.object({ action:z.literal('settings'), settings:settingsSchema }),
@@ -148,7 +151,7 @@ export class ArchiveService {
     return d.line === '产品' ? 'product:'+productId : 'project:'+project.id
   }
 
-  private async scan(source:DataSource, settings:ArchiveSettings, job:SourceJob) {
+  private async scan(source:DataSource, settings:ArchiveSettings, job:SourceJob, localOnly = false) {
     const { signal, onProgress } = job
     const id = source.id
     if (!fs.existsSync(source.rootPath)) throw new Error('找不到原目录，请检查挂载路径')
@@ -226,7 +229,7 @@ export class ArchiveService {
             proposals.push({id:f.id,revision,target:suggestion.target})
           if (settings.autoCreate && suggestion.kind === 'new' && suggestion.draft && !suggestion.draft.handoffId)
             proposals.push({id:f.id,revision,draft:suggestion.draft})
-        } else if (old?.owner && settings.autoExtract && !f.curated && f.docRole === 'key') {
+        } else if (!localOnly && old?.owner && settings.autoExtract && !f.curated && f.docRole === 'key') {
           extract.push({id:f.id,revision})
         }
       }
@@ -472,14 +475,18 @@ export class ArchiveService {
     } else if (op.action === 'apply' && !op.extract) {
       this.assign(source,op.rows,false)
     } else {
+      // Background auto-triggered scans (watcher / timed fallback) must never
+      // burn model tokens: rule-based screening only and no silent extraction.
+      const localOnly = op.action === 'scan' && op.localOnly === true
+      const scanSettings: ArchiveSettings = localOnly ? { ...settings, useAi: false } : settings
       return this.jobs.run('archive_scan', source, async job => {
         this.stops.delete(id)
         try {
           if (op.action === 'apply') this.assign(source,op.rows,op.extract)
           else if (op.action === 'scan' || !JSON.parse(config.pending).length) {
-            await this.scan(source, settings, job)
+            await this.scan(source, scanSettings, job, localOnly)
           }
-          if (!this.stops.has(id)) await this.drain(source, settings, job)
+          if (!this.stops.has(id) && !localOnly) await this.drain(source, settings, job)
           job.signal.throwIfAborted()
           this.db.prepare('UPDATE archive_sources SET paused=? WHERE source_id=?').run(Number(this.stops.has(id)),id)
           this.changed()

@@ -3,7 +3,6 @@ import {
   Check,
   FolderSearch,
   Plus,
-  RefreshCw,
   Sparkles,
   Trash2
 } from 'lucide-react'
@@ -15,6 +14,7 @@ import { ConflictActions } from '../components/ConflictActions'
 import { KnowledgeLibrary } from '../components/KnowledgeLibrary'
 import { KeyDocsPanel } from '../components/KeyDocsPanel'
 import { SourceActions } from '../components/CancelJobButton'
+import { SourceMoreMenu, SourceSyncStatus } from '../components/SourceCardControls'
 import { useRunningJob } from '../stores/sourceJobs'
 import { useArchive } from '../stores/archive'
 import { useAppStore } from '../stores/appStore'
@@ -256,7 +256,7 @@ export const KbPage: React.FC = () => {
     }>(IPC_CHANNELS.SOURCE_SYNC_NOW, { id, extractMode: 'catalog_only' })
     if (res) {
       await bootstrap()
-      toast(`编目同步完成：跳过未改 ${res.report.skippedUnchanged} 份，更新 ${res.report.parsedFiles} 份（识别 ${res.report.keyFilesCount} 份关键文档），可点击「整理与提炼工作流」精选入库`)
+      toast(`编目同步完成：跳过未改 ${res.report.skippedUnchanged} 份，更新 ${res.report.parsedFiles} 份（识别 ${res.report.keyFilesCount} 份关键文档），可点击「整理与提炼」精选入库`)
     }
   }
 
@@ -264,6 +264,18 @@ export const KbPage: React.FC = () => {
     if (!await invoke(IPC_CHANNELS.SOURCE_REMOVE, { id })) return
     await bootstrap()
     toast('已移除目录挂载（原文件不受影响，历史交付物引用快照保持完好）')
+  }
+
+  // 状态行旁的轻量刷新：混合目录走 0 Token 本地增量编目，普通目录走编目同步。
+  const resyncSource = (s: DataSource) => {
+    if (s.mixed) void useArchive.getState().run(s.id, { action: 'scan', localOnly: true })
+    else void syncSource(s.id)
+  }
+
+  // ⋯ 菜单里的「立即重新扫描」：混合目录打开智能归档工作台执行扫描（尊重归档设置）。
+  const menuResync = (s: DataSource) => {
+    if (s.mixed) useArchive.getState().open(s.id, { action: 'scan' })
+    else void syncSource(s.id)
   }
 
   const savePersonalHabit = async () => {
@@ -420,13 +432,6 @@ export const KbPage: React.FC = () => {
                     </strong>
                   </div>
                   <span className={`pill ${tierColor(s.tier)}`}>{s.mixed ? '混合目录' : TIER_LABELS[s.tier]}</span>
-                  <span className="pill green">
-                    {s.watchMode === 'realtime'
-                      ? '实时监听变更'
-                      : s.watchMode === 'scheduled'
-                        ? '定时同步'
-                        : '手动触发'}
-                  </span>
                   {s.recursive && <span className="pill">含子目录</span>}
                 </div>
                 <div className="mono subtle" title={s.rootPath}>{s.rootPath}</div>
@@ -440,31 +445,23 @@ export const KbPage: React.FC = () => {
                   {s.stats.code > 0 && <span className="pill cyan">源码 {s.stats.code}</span>}
                   <SourceExclusions source={s} />
                 </div>
+                <SourceSyncStatus source={s} onResync={() => resyncSource(s)} />
               </div>
               <SourceActions sourceId={s.id}>{running => <>
-                {s.mixed ? <>
-                  <button className="btn solid sm" onClick={()=>useArchive.getState().open(s.id)}>
-                    <Sparkles size={13}/>智能归档工作台</button>
-                  <button className="btn sm" disabled={running} onClick={()=>useArchive.getState().open(s.id,{action:'scan'})}><RefreshCw size={13}/>增量扫描</button>
-                </> : <>
                 <button
                   className="btn solid sm"
-                  onClick={() => setModal({ type: 'curateSource', sourceId: s.id })}
+                  onClick={() => (s.mixed
+                    ? useArchive.getState().open(s.id)
+                    : setModal({ type: 'curateSource', sourceId: s.id }))}
                 >
-                  <Sparkles size={13} /> 整理与提炼工作流
+                  <Sparkles size={13} /> {s.mixed ? '智能归档工作台' : '整理与提炼'}
                 </button>
-                <button className="btn sm" disabled={running} onClick={() => syncSource(s.id)}>
-                  <RefreshCw size={13} /> 刷新目录编目
-                </button>
-                <button className="btn sm" disabled={running} title="保留原归属，今后可逐份调整" onClick={()=>{
-                  if (window.confirm('启用混合归档？已有资料保留归属，新增文件先给出建议。首次分析仅用本机规则，可在归档设置中启用模型。')) {
-                    useArchive.getState().open(s.id, {action:'enable',useAi:false})
-                  }
-                }}>启用智能归档</button>
-                </>}
-                <button className="btn danger sm" disabled={running} onClick={() => removeSource(s.id)}>
-                  <Trash2 size={13} /> 移除挂载
-                </button>
+                <SourceMoreMenu
+                  source={s}
+                  running={running}
+                  onResync={() => menuResync(s)}
+                  onRemove={() => void removeSource(s.id)}
+                />
               </>}</SourceActions>
             </div>
           ))}

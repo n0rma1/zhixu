@@ -431,6 +431,88 @@ a {
   border-color: var(--brand);
 }
 
+/* ==================== Source Card Actions (⋯ menu + sync status) ==================== */
+.source-more {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+
+.source-more-panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  min-width: 236px;
+  padding: 6px;
+  border-radius: 12px;
+  background: var(--surface-solid);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-lg);
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+}
+
+.source-more-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.12s;
+}
+
+.source-more-item:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+.source-more-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.source-more-item.danger {
+  color: var(--red);
+}
+
+.source-more-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border);
+}
+
+.kb-sync-refresh {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  color: var(--text-3);
+  display: grid;
+  place-items: center;
+  flex: none;
+  cursor: pointer;
+  transition: color 0.12s, background 0.12s;
+}
+
+.kb-sync-refresh:hover:not(:disabled) {
+  color: var(--brand-text);
+  background: var(--surface-hover);
+}
+
+.kb-sync-refresh:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .status-dot {
   width: 7px;
   height: 7px;
