@@ -1,7 +1,17 @@
+import { migrateSkipArchived } from './migrations/011_skip_archived'
+import { migrateDocCategory } from './migrations/012_doc_category'
+import { migrateDocRoleLocked } from './migrations/013_doc_role_locked'
+import { migrateSourceExclusions } from './migrations/010_source_exclusions'
+import { ARCHIVE_SQL } from './migrations/009_archive'
+import { PRESENTATIONS_SQL } from './migrations/008_presentations'
+import { RETIRE_CLOUD_EXAMPLE_SQL } from './migrations/007_retire_cloud_example'
+import { CARD_SOURCES_SQL } from './migrations/006_card_sources'
 import fs from 'fs'
 import path from 'path'
 import Database from 'better-sqlite3'
+import { LIBRARY_SQL } from './migrations/005_library'
 import { INIT_SQL } from './migrations/001_init'
+import { CONFLICT_RESOLUTIONS_SQL } from './migrations/004_conflict_resolutions'
 
 export interface ZhixuDbContext {
   db: Database.Database
@@ -110,4 +120,29 @@ export function runMigrations(db: Database.Database): void {
       new Date().toISOString()
     )
   }
+
+  db.transaction(() => {
+    if (db.prepare('SELECT 1 FROM schema_migrations WHERE version = 4').get()) return
+    db.exec(CONFLICT_RESOLUTIONS_SQL)
+    db.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (4, ?)').run(new Date().toISOString())
+  })()
+  db.transaction(() => db.exec(LIBRARY_SQL))()
+  db.transaction(() => {
+    if (!db.prepare('SELECT 1 FROM schema_migrations WHERE version = 6').get()) db.exec(CARD_SOURCES_SQL)
+  })()
+  db.transaction(() => {
+    if (!db.prepare('SELECT 1 FROM schema_migrations WHERE version = 7').get()) db.exec(RETIRE_CLOUD_EXAMPLE_SQL)
+  })()
+  db.transaction(() => {
+    if (!db.prepare('SELECT 1 FROM schema_migrations WHERE version = 8').get()) db.exec(PRESENTATIONS_SQL)
+  })()
+  db.transaction(() => {
+    if (!db.prepare('SELECT 1 FROM schema_migrations WHERE version = 9').get()) db.exec(ARCHIVE_SQL)
+  })()
+  db.transaction(() => {
+    if (!db.prepare('SELECT 1 FROM schema_migrations WHERE version = 10').get()) migrateSourceExclusions(db)
+  })()
+  db.transaction(() => { if (!db.prepare('SELECT 1 FROM schema_migrations WHERE version = 11').get()) migrateSkipArchived(db) })()
+  db.transaction(() => { if (!db.prepare('SELECT 1 FROM schema_migrations WHERE version = 12').get()) migrateDocCategory(db) })()
+  db.transaction(() => { if (!db.prepare('SELECT 1 FROM schema_migrations WHERE version = 13').get()) migrateDocRoleLocked(db) })()
 }

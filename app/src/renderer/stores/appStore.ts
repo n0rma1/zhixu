@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { IPC_CHANNELS } from '@shared/ipc/channels'
 import type {
   AppSettings,
+  ExtractionReport,
   AssistantMessage,
   AssistantSession,
   BootstrapPayload,
@@ -40,15 +41,22 @@ export type ModalState =
   | { type: 'onboarding' }
   | { type: 'search' }
   | { type: 'quickModel' }
-  | { type: 'addProvider' }
+  | { type: 'addProvider'; providerId?: string }
   | { type: 'newProject' }
   | { type: 'folderScan'; projectId?: string }
   | { type: 'curateSource'; sourceId: string }
+  | { type: 'unbindToMixed'; sourceId: string }
+  | { type: 'archive'; sourceId: string }
+  | { type: 'organize' }
+  | { type: 'compose'; kind: import('@shared/knowledge-library').Composition['kind']; ids: string[] }
+  | { type: 'extractPersonal' }
   | { type: 'promote'; cardId: string }
   | { type: 'confirmCard'; cardId: string }
   | { type: 'batchConfirmCards'; cardIds: string[] }
   | { type: 'editCard'; cardId: string }
-  | { type: 'docViewer'; rawFileId: string }
+  | { type: 'docViewer'; rawFileId: string; anchor?: string }
+  | { type: 'docClassify' }
+  | { type: 'planExtract'; rawFileId: string }
   | { type: 'wizard'; templateId?: string; projectId?: string; req?: string; upstreamIds?: string[] }
   | { type: 'export'; deliverableId: string }
   | { type: 'planTask'; taskId?: string }
@@ -62,18 +70,6 @@ export type ModalState =
 export interface ToastItem {
   id: string
   message: string
-}
-
-export interface ActiveJobState {
-  jobType: 'folder_scan' | 'card_extract'
-  sourceId: string
-  current: number
-  total: number
-  file: string
-  status: 'running' | 'done'
-  startedAt: number
-  panelOpen: boolean
-  logs: Array<{ idx: number; file: string; time: string }>
 }
 
 function readInitialTheme(): 'light' | 'dark' {
@@ -110,6 +106,8 @@ function describeChannelAction(channel: string): string | null {
       return '挂载新本地目录并完成编目'
     case IPC_CHANNELS.SOURCE_SYNC_NOW:
       return '刷新本地目录分级编目'
+    case IPC_CHANNELS.SOURCE_UPDATE_FILE_ROLE:
+      return '人工纠偏文档角色（设为非关键 / 舍弃 / 恢复关键文档）'
     case IPC_CHANNELS.SOURCE_CURATE_FILES:
       return '执行核心文档 AI 知识整理提炼'
     case IPC_CHANNELS.KB_CONFIRM_CARD:
@@ -126,6 +124,7 @@ function describeChannelAction(channel: string): string | null {
       return '批量清理驳回提炼队列'
     case IPC_CHANNELS.KB_RESOLVE_CONFLICT:
       return '裁决知识版本冲突'
+    case IPC_CHANNELS.KB_CONFIRM_PERSONAL:
     case IPC_CHANNELS.KB_CONFIRM_PROMOTE:
       return '脱敏沉淀卡片至个人通用层'
     case IPC_CHANNELS.GENERATION_START_STREAM:
@@ -159,6 +158,8 @@ interface AppState {
   products: Product[]
   projects: Project[]
   sources: DataSource[]
+  library: BootstrapPayload['library']
+  extractionReport: ExtractionReport | null
   cards: KnowledgeCard[]
   queue: KnowledgeCard[]
   conflicts: ConflictRecord[]
@@ -187,7 +188,6 @@ interface AppState {
   aiCanvasLoading: boolean
   modal: ModalState
   toasts: ToastItem[]
-  activeJob: ActiveJobState | null
   recentActions: UserActionRecord[]
 
   // Actions
@@ -217,15 +217,6 @@ interface AppState {
   setModal: (modal: ModalState) => void
   closeModal: () => void
   toast: (message: string) => void
-  updateJobProgress: (prog: {
-    jobType?: 'folder_scan' | 'card_extract'
-    sourceId?: string
-    current: number
-    total: number
-    file: string
-  }) => void
-  toggleJobPanel: (open?: boolean) => void
-  dismissJob: () => void
 }
 
 function normalizeKbTab(tab: KbTabKey): AppState['kbTab'] {
@@ -242,6 +233,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   products: [],
   projects: [],
   sources: [],
+  library: { byId: {}, history: {}, folders: [] },
+  extractionReport: null,
   cards: [],
   queue: [],
   conflicts: [],
@@ -269,7 +262,6 @@ export const useAppStore = create<AppState>((set, get) => ({
   aiCanvasLoading: false,
   modal: { type: 'none' },
   toasts: [],
-  activeJob: null,
   recentActions: [],
 
   applyBootstrap(data) {
@@ -285,6 +277,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         products: data.products,
         projects: data.projects,
         sources: data.sources,
+        library: data.library ?? state.library,
         cards: data.cards,
         queue: data.queue,
         conflicts: data.conflicts,
@@ -312,7 +305,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       const res = await window.zhixu.invoke<T>(channel, payload)
       if (!res.ok) {
-        get().toast(`操作失败：${res.message}`)
+        if (res.code === 'JOB_CANCELLED') {
+          get().toast(channel === IPC_CHANNELS.SOURCE_PREVIEW_SCAN ? '已取消目录预览' :
+            channel === IPC_CHANNELS.SOURCE_CURATE_FILES ? '已取消提炼，已保存的知识仍可查看' :
+              '已取消扫描，已保存的编目仍可查看')
+        } else get().toast(`操作失败：${res.message}`)
         return null
       }
       const actionNote = describeChannelAction(channel)
@@ -592,7 +589,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         s.setPage('kb')
         s.setKbTab('profile')
         navLabel = '知识与配置 · 个人档案与习惯'
-      } else if (/(模型|Codex|CCR|脱敏|API|系统设置|引擎|密钥)/i.test(topicText)) {
+      } else if (/(模型|Codex|Claude|脱敏|API|系统设置|引擎|密钥)/i.test(topicText)) {
         s.setPage('kb')
         s.setKbTab('settings')
         navLabel = '知识与配置 · 模型与系统设置'
@@ -700,6 +697,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (modal.type === 'curateSource') {
         const src = s.sources.find((x) => x.id === modal.sourceId)
         note = `打开目录知识整理工作流：${src?.name || ''}`
+      } else if (modal.type === 'unbindToMixed') {
+        const src = s.sources.find((x) => x.id === modal.sourceId)
+        note = `打开解绑转混合目录确认：${src?.name || ''}`
       } else if (modal.type === 'confirmCard') {
         const c = s.cards.find((x) => x.id === modal.cardId)
         note = `打开待确认项结论确认：${c?.title || ''}`
@@ -714,49 +714,6 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     }),
   closeModal: () => set({ modal: { type: 'none' } }),
-  updateJobProgress(prog) {
-    set((s) => {
-      const jobType = prog.jobType === 'card_extract' ? 'card_extract' : 'folder_scan'
-      const sourceId = prog.sourceId || s.activeJob?.sourceId || ''
-      const isSameJob =
-        s.activeJob &&
-        s.activeJob.status === 'running' &&
-        s.activeJob.jobType === jobType &&
-        s.activeJob.sourceId === sourceId &&
-        prog.current >= s.activeJob.current
-      const prevLogs = isSameJob ? s.activeJob!.logs : []
-      const nowStr = new Date().toLocaleTimeString('zh-CN', { hour12: false })
-      const nextLogs =
-        prevLogs.length > 0 && prevLogs[prevLogs.length - 1].file === prog.file
-          ? prevLogs
-          : [...prevLogs.slice(-39), { idx: prog.current, file: prog.file, time: nowStr }]
-      const isDone = prog.total > 0 && prog.current >= prog.total
-      return {
-        activeJob: {
-          jobType,
-          sourceId,
-          current: prog.current,
-          total: prog.total,
-          file: prog.file,
-          status: isDone ? 'done' : 'running',
-          startedAt: isSameJob ? s.activeJob!.startedAt : Date.now(),
-          panelOpen: s.activeJob?.panelOpen ?? false,
-          logs: nextLogs
-        }
-      }
-    })
-  },
-  toggleJobPanel(open) {
-    set((s) =>
-      s.activeJob
-        ? { activeJob: { ...s.activeJob, panelOpen: open !== undefined ? open : !s.activeJob.panelOpen } }
-        : s
-    )
-  },
-  dismissJob() {
-    set({ activeJob: null })
-  },
-
   toast(message) {
     const id = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
     set((s) => ({ toasts: [...s.toasts, { id, message }] }))

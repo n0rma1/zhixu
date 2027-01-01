@@ -1,3 +1,5 @@
+import { checkpoint, interruptible } from '../abortable'
+import { readPresentation, presentationText } from './presentation'
 import fs from 'fs'
 import path from 'path'
 import ExcelJS from 'exceljs'
@@ -38,10 +40,11 @@ export const CODE_EXTENSIONS = new Set([
   '.vue'
 ])
 
-export function classifyFileCategory(ext: string): 'docx' | 'xlsx' | 'pdf' | 'md' | 'txt' | 'code' | null {
+export function classifyFileCategory(ext: string): 'docx' | 'xlsx' | 'pptx' | 'pdf' | 'md' | 'txt' | 'code' | null {
   const e = ext.toLowerCase()
   if (e === '.docx') return 'docx'
   if (e === '.xlsx' || e === '.xls' || e === '.csv') return 'xlsx'
+  if (e === '.pptx' || e === '.ppt') return 'pptx'
   if (e === '.pdf') return 'pdf'
   if (e === '.md' || e === '.markdown') return 'md'
   if (e === '.txt' || e === '.log') return 'txt'
@@ -59,10 +62,10 @@ function makeChunk(originAnchor: string, content: string): ParsedChunk {
   }
 }
 
-async function parseDocx(filePath: string): Promise<ParsedDocument> {
-  const result = await mammoth.extractRawText({ path: filePath })
+async function parseDocx(filePath: string, signal?: AbortSignal): Promise<ParsedDocument> {
+  const result = await interruptible(mammoth.extractRawText({ path: filePath }), signal)
   const raw = result.value || ''
-  const chunks = chunkMarkdownOrText(raw, '§')
+  const chunks = await chunkMarkdownOrText(raw, '§', signal)
   return { chunks, fullText: raw, warnings: [] }
 }
 
@@ -99,15 +102,16 @@ export function decodeTextBufferSmart(buf: Buffer): string {
   }
 }
 
-async function parseExcelOrCsv(filePath: string, ext: string): Promise<ParsedDocument> {
+async function parseExcelOrCsv(filePath: string, ext: string, signal?: AbortSignal): Promise<ParsedDocument> {
   const wb = new ExcelJS.Workbook()
   if (ext === '.csv') {
-    const raw = decodeTextBufferSmart(fs.readFileSync(filePath))
+    const raw = decodeTextBufferSmart(await fs.promises.readFile(filePath, { signal }))
     const lines = raw.split(/\r?\n/).filter((l) => l.trim().length > 0)
     const header = lines[0] || ''
     const chunks: ParsedChunk[] = []
     const step = 30
     for (let i = 1; i < lines.length; i += step) {
+      if (signal && (i - 1) % (step * 32) === 0) await checkpoint(signal)
       const slice = lines.slice(i, i + step)
       const content = [header, ...slice].join('\n')
       chunks.push(makeChunk(`CSV L${i + 1}-L${Math.min(lines.length, i + step)}`, content))
@@ -116,13 +120,16 @@ async function parseExcelOrCsv(filePath: string, ext: string): Promise<ParsedDoc
     return { chunks, fullText: raw, warnings: [] }
   }
 
-  await wb.xlsx.readFile(filePath)
+  await interruptible(wb.xlsx.readFile(filePath), signal)
   const chunks: ParsedChunk[] = []
   const allParts: string[] = []
 
-  wb.eachSheet((sheet) => {
+  for (const sheet of wb.worksheets) {
     const rows: string[] = []
-    sheet.eachRow((row) => {
+    const populated: ExcelJS.Row[] = []
+    sheet.eachRow(row => { populated.push(row) })
+    for (const [index, row] of populated.entries()) {
+      if (signal && index % 256 === 0) await checkpoint(signal)
       const vals = (row.values as unknown[])
         .slice(1)
         .map((v) => {
@@ -138,11 +145,12 @@ async function parseExcelOrCsv(filePath: string, ext: string): Promise<ParsedDoc
       if (vals.some((x) => x.trim().length > 0)) {
         rows.push(vals.join(' | '))
       }
-    })
-    if (rows.length === 0) return
+    }
+    if (rows.length === 0) continue
     const header = rows[0]
     const step = 25
     for (let i = 1; i < rows.length; i += step) {
+      if (signal && (i - 1) % (step * 32) === 0) await checkpoint(signal)
       const end = Math.min(rows.length, i + step)
       const text = `表头: ${header}\n` + rows.slice(i, end).join('\n')
       chunks.push(makeChunk(`${sheet.name} L${i + 1}-L${end}`, text))
@@ -152,25 +160,29 @@ async function parseExcelOrCsv(filePath: string, ext: string): Promise<ParsedDoc
       chunks.push(makeChunk(`${sheet.name} L1`, header))
       allParts.push(header)
     }
-  })
+  }
 
   return { chunks, fullText: allParts.join('\n\n'), warnings: [] }
 }
 
-async function parsePdf(filePath: string): Promise<ParsedDocument> {
+async function parsePdf(filePath: string, signal?: AbortSignal): Promise<ParsedDocument> {
+  let destroy: (() => void) | undefined
   const warnings: string[] = []
   try {
     const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
-    const data = new Uint8Array(fs.readFileSync(filePath))
+    const data = new Uint8Array(await fs.promises.readFile(filePath, { signal }))
     const loadingTask = pdfjs.getDocument({ data, useSystemFonts: true })
-    const pdf = await loadingTask.promise
+    destroy = () => { void loadingTask.destroy().catch(() => {}) }
+    signal?.addEventListener('abort', destroy, { once: true })
+    const pdf = await interruptible(loadingTask.promise, signal)
     const chunks: ParsedChunk[] = []
     const pageTexts: string[] = []
     let totalEffectiveChars = 0
 
     for (let p = 1; p <= pdf.numPages; p++) {
-      const page = await pdf.getPage(p)
-      const textContent = await page.getTextContent()
+      if (signal) await checkpoint(signal)
+      const page = await interruptible(pdf.getPage(p), signal)
+      const textContent = await interruptible(page.getTextContent(), signal)
       const pageText = textContent.items
         .map((it) => ('str' in it ? String(it.str) : ''))
         .join(' ')
@@ -189,41 +201,51 @@ async function parsePdf(filePath: string): Promise<ParsedDocument> {
 
     return { chunks, fullText: pageTexts.join('\n\n'), warnings }
   } catch (err) {
+    signal?.throwIfAborted()
     warnings.push(`pdf_parse_fallback: ${err instanceof Error ? err.message : String(err)}`)
     return { chunks: [], fullText: '', warnings }
+  } finally {
+    if (destroy) {
+      signal?.removeEventListener('abort', destroy)
+      if (!signal?.aborted) destroy()
+    }
   }
 }
 
-function chunkMarkdownOrText(raw: string, prefix = 'L'): ParsedChunk[] {
+async function chunkMarkdownOrText(raw: string, prefix: string, signal?: AbortSignal): Promise<ParsedChunk[]> {
   const lines = raw.split(/\r?\n/)
   const chunks: ParsedChunk[] = []
   let currentHeading = ''
+  let length = 0
   let buf: string[] = []
   let startLine = 1
 
   const flush = (endLine: number) => {
     const text = buf.join('\n').trim()
+    buf = []
     if (!text) return
     const anchor = currentHeading
       ? `${prefix}${currentHeading} · L${startLine}-L${endLine}`
       : `L${startLine}-L${endLine}`
     chunks.push(makeChunk(anchor, text))
-    buf = []
   }
 
   for (let i = 0; i < lines.length; i++) {
+    if (signal && i % 2048 === 0) await checkpoint(signal)
     const line = lines[i]
     const headingMatch = line.match(/^#{1,4}\s+(.+)/)
     if (headingMatch) {
       flush(i)
+      length = line.length
       currentHeading = headingMatch[1].trim().slice(0, 40)
       startLine = i + 1
       buf.push(line)
       continue
     }
     buf.push(line)
-    const curLen = buf.reduce((s, x) => s + x.length, 0)
-    if (curLen >= 1100) {
+    length += line.length
+    if (length >= 1100) {
+      length = 0
       flush(i + 1)
       startLine = i + 2
     }
@@ -232,7 +254,7 @@ function chunkMarkdownOrText(raw: string, prefix = 'L'): ParsedChunk[] {
   return chunks
 }
 
-function parseCodeFile(raw: string, relPath: string): ParsedChunk[] {
+async function parseCodeFile(raw: string, relPath: string, signal?: AbortSignal): Promise<ParsedChunk[]> {
   const lines = raw.split(/\r?\n/)
   const chunks: ParsedChunk[] = []
   const symbolRe =
@@ -243,12 +265,13 @@ function parseCodeFile(raw: string, relPath: string): ParsedChunk[] {
 
   const flush = (endLine: number) => {
     const text = buf.join('\n').trim()
+    buf = []
     if (!text) return
     chunks.push(makeChunk(`${relPath} · L${startLine}-L${endLine}`, text))
-    buf = []
   }
 
   for (let i = 0; i < lines.length; i++) {
+    if (signal && i % 2048 === 0) await checkpoint(signal)
     const line = lines[i]
     if (symbolRe.test(line.trim()) && buf.length >= 12) {
       flush(i)
@@ -264,17 +287,38 @@ function parseCodeFile(raw: string, relPath: string): ParsedChunk[] {
   return chunks
 }
 
-export async function parseLocalFile(absPath: string, relPath: string): Promise<ParsedDocument> {
+export async function parseLocalFile(
+  absPath: string, relPath: string, options?: { pptOcr?: boolean; signal?: AbortSignal }
+): Promise<ParsedDocument> {
+  const signal = options?.signal
+  signal?.throwIfAborted()
+  try {
+    return await parseFile(absPath, relPath, options?.pptOcr, signal)
+  } finally {
+    // Node file APIs and some libraries replace the caller's reason with their own AbortError.
+    signal?.throwIfAborted()
+  }
+}
+
+async function parseFile(absPath: string, relPath: string, pptOcr?: boolean, signal?: AbortSignal): Promise<ParsedDocument> {
   const ext = path.extname(absPath).toLowerCase()
   const cat = classifyFileCategory(ext)
 
-  if (cat === 'docx') return parseDocx(absPath)
-  if (cat === 'xlsx') return parseExcelOrCsv(absPath, ext)
-  if (cat === 'pdf') return parsePdf(absPath)
-  if (cat === 'code') {
-    const raw = decodeTextBufferSmart(fs.readFileSync(absPath))
-    return { chunks: parseCodeFile(raw, relPath), fullText: raw, warnings: [] }
+  if (cat === 'docx') return parseDocx(absPath, signal)
+  if (cat === 'xlsx') return parseExcelOrCsv(absPath, ext, signal)
+  if (cat === 'pptx') {
+    const { slides, warnings } = await readPresentation(absPath, pptOcr, signal)
+    const chunks = slides.filter(slide => !slide.hidden).flatMap(slide => {
+      const content = presentationText(slide)
+      if (!content) return []
+      const title = slide.title.replace(/\s+/g, ' ').slice(0, 72)
+      return [makeChunk('P' + slide.index + (title ? ' · ' + title : ''), content)]
+    })
+    if (!chunks.length) warnings.push('没有可提取的可见文字，请检查图示或启用本地 OCR')
+    return { chunks, fullText: chunks.map(c => c.content).join('\n\n'), warnings }
   }
-  const raw = decodeTextBufferSmart(fs.readFileSync(absPath))
-  return { chunks: chunkMarkdownOrText(raw, '§'), fullText: raw, warnings: [] }
+  if (cat === 'pdf') return parsePdf(absPath, signal)
+  const raw = decodeTextBufferSmart(await fs.promises.readFile(absPath, { signal }))
+  const chunks = cat === 'code' ? await parseCodeFile(raw, relPath, signal) : await chunkMarkdownOrText(raw, '§', signal)
+  return { chunks, fullText: raw, warnings: [] }
 }

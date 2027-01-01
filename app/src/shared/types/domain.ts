@@ -24,7 +24,9 @@ export type TaskRouteType = 'extract' | 'draft' | 'code' | 'qa' | 'template' | '
 export type PlanPriority = 'P0 紧急' | 'P1 高' | 'P2 中' | 'P3 低'
 export type PlanStatus = '未开始' | '进行中' | '有风险' | '已阻塞' | '已完成'
 export type TodoSourceType = 'meeting' | 'qa' | 'conflict' | 'plan' | 'manual'
-export type ConflictStatus = 'open' | 'resolved_replace' | 'resolved_coexist' | 'resolved_todo'
+export const CONFLICT_MODES = ['replace', 'keep_old', 'merge', 'coexist', 'todo'] as const
+export type ConflictMode = (typeof CONFLICT_MODES)[number]
+export type ConflictStatus = 'open' | `resolved_${ConflictMode}`
 export type PptThemeId = 'navy' | 'indigo' | 'minimal'
 export type PptSlideLayout = 'cover' | 'kpi' | 'arch' | 'timeline' | 'cards'
 export type ExportFormat = 'docx' | 'xlsx' | 'pdf' | 'md' | 'txt' | 'pptx' | 'html' | 'svg'
@@ -64,6 +66,7 @@ export interface Project {
 }
 
 export interface SourceStats {
+  pptx?: number
   docx: number
   xlsx: number
   pdf: number
@@ -75,6 +78,8 @@ export interface SourceStats {
 }
 
 export interface DataSource {
+  mixed?: boolean
+  archiveOwners?: string[]
   id: string
   name: string
   rootPath: string
@@ -84,6 +89,7 @@ export interface DataSource {
   recursive: boolean
   includeExts: string[]
   excludeRules: string
+  skipArchived?: boolean
   watchMode: WatchMode
   autoApproveThreshold: number | null
   status: string
@@ -95,7 +101,28 @@ export interface DataSource {
 
 export type FileDocRole = 'key' | 'reference' | 'noise'
 
+export interface ProjectReference {
+  projectId: string | null
+  name: string
+}
+
+export interface ExtractionReport {
+  usedLlmFiles: number
+  skippedLowSignal: number
+  providerName?: string
+  lastLlmError?: string
+  processedFiles: number
+  createdCards: number
+  detectedConflicts: number
+  duplicateCards: number
+  skippedProjectFiles: number
+  decisions: { kind: 'duplicate' | 'conflict'; file: string; title: string; reason: string }[]
+}
+
 export interface CatalogedFile {
+  referenced?: boolean
+  owner?: string
+  projectReference?: ProjectReference
   id: string
   sourceId: string
   relPath: string
@@ -106,13 +133,34 @@ export interface CatalogedFile {
   parseStatus: string
   isRemoved: boolean
   docRole: FileDocRole
+  /** True once the user manually demoted / dismissed / restored the row; scans and AI must keep this role. */
+  docRoleLocked?: boolean
   importanceScore: number
   docReason: string
   curated: boolean
   cardCount: number
+  /** Active-only subset of cardCount, shown before archiving cards on a manual dismissal. */
+  activeCardCount?: number
   docCategory?: string
+  docCategoryMethod?: 'rule' | 'ai' | 'manual'
   sourceName?: string
   projectId?: string | null
+}
+
+/** Result of the manual doc-role correction IPC (demote / dismiss / restore). */
+export interface DocRoleUpdateResult {
+  updated: number
+  archivedCards: number
+}
+
+export interface DocCategoryProposal {
+  id: string
+  relPath: string
+  ext: string
+  oldCategory: string
+  oldMethod: 'rule' | 'ai' | 'manual' | ''
+  newCategory: string
+  reason: string
 }
 
 export interface PreviewSheetMerge {
@@ -132,6 +180,9 @@ export interface PreviewSheetData {
 }
 
 export interface PreviewSlideData {
+  hidden?: boolean
+  charts?: string[]
+  ocr?: string[]
   index: number
   title: string
   paragraphs: string[]
@@ -169,9 +220,12 @@ export interface PreviewScanResult {
   estimatedSeconds: number
   samplePaths: string[]
   skippedLargeFiles: number
+  skippedArchiveDirs?: string[]
+  skippedArchiveCount?: number
 }
 
 export interface KnowledgeCard {
+  projectReference?: ProjectReference
   id: string
   tier: KnowledgeTier
   productId: string | null
@@ -191,6 +245,12 @@ export interface KnowledgeCard {
   usedCount: number
   createdAt: string
   updatedAt: string
+}
+
+export interface ConflictMergeDraft {
+  title: string
+  content: string
+  revision: string
 }
 
 export interface ConflictRecord {
@@ -214,6 +274,15 @@ export interface PromoteEntityMatch {
   original: string
   suggested: string
   type: 'client' | 'person' | 'phone_email' | 'amount' | 'url_ip' | 'custom'
+}
+
+export interface PersonalKnowledgeDraft {
+  categoryPath?: string
+  categoryEdited?: boolean
+  sourceCardId: string
+  sourceUpdatedAt: string
+  title: string
+  content: string
 }
 
 export interface PromotePreview {
@@ -384,6 +453,26 @@ export interface PlanTask {
   updatedAt: string
 }
 
+export interface PlanTaskDraft {
+  name: string
+  priority: PlanPriority
+  status: PlanStatus
+  role: string
+  startDate: string
+  endDate: string
+  pct: number
+  isMilestone: boolean
+  note: string
+}
+
+export interface PlanExtractionPreview {
+  file: { id: string; relPath: string }
+  sheetName: string
+  suggestedProjectId: string | null
+  tasks: PlanTaskDraft[]
+  warnings: string[]
+}
+
 export interface TodoItem {
   id: string
   projectId: string | null
@@ -400,9 +489,6 @@ export interface TodoItem {
 
 export interface ModelProviderConfig {
   endpoint?: string
-  mode?: 'gateway' | 'cli'
-  routeModel?: string
-  cliCmd?: string
   binPath?: string
   args?: string
   model?: string
@@ -417,6 +503,7 @@ export interface ModelProvider {
   name: string
   type: ProviderType
   config: ModelProviderConfig
+  detectedBinPath?: string
   hasApiKey: boolean
   isDefault: boolean
   maskEnabled: boolean
@@ -649,6 +736,7 @@ export interface DynamicCanvasSpec {
 }
 
 export interface BootstrapPayload {
+  library: import('../knowledge-library').Library
   platform: 'darwin' | 'win32' | 'linux'
   appVersion: string
   settings: AppSettings

@@ -98,7 +98,7 @@ const WizardModalInner: React.FC<{
       cards.filter(
         (c) =>
           c.tier === 'personal' ||
-          (c.tier === 'product' && (!proj?.productId || c.productId === proj.productId)) ||
+          (!c.projectReference && c.tier === 'product' && (!proj?.productId || c.productId === proj.productId)) ||
           (c.tier === 'project' && c.projectId === projectId)
       ),
     [cards, projectId, proj?.productId]
@@ -424,7 +424,7 @@ const WizardModalInner: React.FC<{
 
         <div className="m-foot">
           <span className="subtle" style={{ marginRight: 'auto' }}>
-            当前引擎：{activeProvider?.name || '本地 CCR'}
+            当前引擎：{activeProvider?.name || '本地 Claude Code CLI'}
           </span>
           {step === 1 && (
             <>

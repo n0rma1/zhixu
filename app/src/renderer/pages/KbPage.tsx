@@ -1,25 +1,56 @@
 import React, { useMemo, useState } from 'react'
 import {
-  Archive,
   Check,
-  CheckCircle2,
-  Edit3,
   FolderSearch,
-  ListTodo,
   Plus,
-  RefreshCw,
-  Shield,
   Sparkles,
   Trash2
 } from 'lucide-react'
 import { TIER_LABELS } from '@shared/constants/playbooks'
 import { IPC_CHANNELS } from '@shared/ipc/channels'
-import type { KnowledgeCardType, KnowledgeTier } from '@shared/types/domain'
+import type { DataSource, KnowledgeTier } from '@shared/types/domain'
+import { ConflictHistory } from '../components/ConflictHistory'
+import { ConflictActions } from '../components/ConflictActions'
+import { KnowledgeLibrary } from '../components/KnowledgeLibrary'
 import { KeyDocsPanel } from '../components/KeyDocsPanel'
+import { SourceActions } from '../components/CancelJobButton'
+import { SourceMoreMenu, SourceSyncStatus } from '../components/SourceCardControls'
+import { useRunningJob } from '../stores/sourceJobs'
+import { useArchive } from '../stores/archive'
 import { useAppStore } from '../stores/appStore'
 import { SettingsPage } from './SettingsPage'
 
 const tierColor = (t: KnowledgeTier) => (t === 'personal' ? 'purple' : t === 'product' ? 'cyan' : 'blue')
+
+function SourceExclusions({ source }: { source: DataSource }) {
+  const [saving, setSaving] = useState(false)
+  const running = useRunningJob(source.id)
+  const skip = source.skipArchived !== false
+  const toggle = async () => {
+    setSaving(true)
+    const app = useAppStore.getState()
+    const saved = await app.invoke<DataSource>(IPC_CHANNELS.SOURCE_SET_SKIP_ARCHIVED, {
+      id: source.id, skipArchived: !skip
+    })
+    if (saved) {
+      useAppStore.setState(state => ({
+        sources: state.sources.map(s => s.id === source.id ? saved : s)
+      }))
+      app.toast('目录设置已更新，下次扫描生效')
+    }
+    setSaving(false)
+  }
+  return <details className="source-exclusions">
+    <summary>排除规则 · {source.excludeRules.split(/[,\n]+/).filter(x => x.trim()).length} 条 ·
+      {skip ? ' 按名称跳过归档目录' : ' 包含归档目录'}
+    </summary>
+    <label className="row gap6">
+      <input type="checkbox" checked={skip} disabled={saving || !!running} onChange={toggle} />
+      跳过归档目录（{running ? '请在本次任务结束后调整' : '下次扫描生效'}）
+    </label>
+    <div>{source.excludeRules}</div>
+  </details>
+}
 
 interface LinkageNode {
   id: string
@@ -32,6 +63,7 @@ interface LinkageNode {
 export const KbPage: React.FC = () => {
   const {
     kbTab,
+    extractionReport: report,
     setKbTab,
     cards,
     sources,
@@ -49,19 +81,12 @@ export const KbPage: React.FC = () => {
   } = useAppStore()
 
   const [tierFilter, setTierFilter] = useState<'all' | KnowledgeTier>('all')
-  const [typeFilter, setTypeFilter] = useState<'all' | KnowledgeCardType>('all')
-  const [search, setSearch] = useState('')
   const [queueSearch, setQueueSearch] = useState('')
-  const [selectedCardIds, setSelectedCardIds] = useState<Set<string>>(new Set())
   const [selectedQueueIds, setSelectedQueueIds] = useState<Set<string>>(new Set())
   const [selectedLinkId, setSelectedLinkId] = useState<string>('')
   const [newHabitText, setNewHabitText] = useState('')
   const [addingHabit, setAddingHabit] = useState(false)
 
-  const pendingConfirmCount = useMemo(
-    () => cards.filter((c) => c.cardType === '待确认项').length,
-    [cards]
-  )
   const conflictCardIds = useMemo(
     () => new Set(conflicts.map((cf) => cf.newCardId)),
     [conflicts]
@@ -71,16 +96,6 @@ export const KbPage: React.FC = () => {
     [queue, conflictCardIds]
   )
   const reviewCount = conflicts.length
-
-  const filteredCards = cards.filter((c) => {
-    if (tierFilter !== 'all' && c.tier !== tierFilter) return false
-    if (typeFilter !== 'all' && c.cardType !== typeFilter) return false
-    if (search.trim()) {
-      const q = search.trim().toLowerCase()
-      if (!(c.title + c.content + c.originLabel).toLowerCase().includes(q)) return false
-    }
-    return true
-  })
 
   const filteredQueue = useMemo(() => {
     const q = queueSearch.trim().toLowerCase()
@@ -101,7 +116,7 @@ export const KbPage: React.FC = () => {
       const relCards = topCards
         .filter(
           (c) =>
-            c.tier === s.tier &&
+            !s.mixed && c.tier === s.tier &&
             ((s.projectId && c.projectId === s.projectId) ||
               (s.productId && c.productId === s.productId) ||
               s.tier === 'personal')
@@ -121,7 +136,7 @@ export const KbPage: React.FC = () => {
         id: `s:${s.id}`,
         title: s.name,
         sub: s.rootPath,
-        badge: TIER_LABELS[s.tier],
+        badge: s.mixed ? '混合目录' : TIER_LABELS[s.tier],
         links: [...relCards, ...relDelivs, ...relTasks]
       }
     })
@@ -130,7 +145,7 @@ export const KbPage: React.FC = () => {
       const relSrcs = topSources
         .filter(
           (s) =>
-            c.tier === s.tier &&
+            !s.mixed && c.tier === s.tier &&
             ((s.projectId && c.projectId === s.projectId) ||
               (s.productId && c.productId === s.productId) ||
               s.tier === 'personal')
@@ -235,75 +250,32 @@ export const KbPage: React.FC = () => {
     }
   }
 
-  const convertCardToTodo = async (id: string) => {
-    const todo = await invoke(IPC_CHANNELS.KB_CARD_TO_TODO, { id })
-    if (todo) {
-      await bootstrap()
-      toast('已转为项目待办，可在「项目与计划 → 计划排期与待办」持续跟进')
-    }
-  }
-
-  const archiveCard = async (id: string) => {
-    await invoke(IPC_CHANNELS.KB_ARCHIVE_CARD, { id })
-    setSelectedCardIds((prev) => {
-      const next = new Set(prev)
-      next.delete(id)
-      return next
-    })
-    await bootstrap()
-    toast('已归档该卡片（退出新检索候选，历史交付物快照不受影响）')
-  }
-
-  const batchArchiveSelectedCards = async () => {
-    const ids = Array.from(selectedCardIds)
-    if (ids.length === 0) return
-    const res = await invoke<{ archived: number }>(IPC_CHANNELS.KB_BATCH_ARCHIVE_CARDS, { ids })
-    if (res) {
-      setSelectedCardIds(new Set())
-      await bootstrap()
-      toast(`已批量归档 ${res.archived} 张知识卡片`)
-    }
-  }
-
-  const batchSelectedCardsToTodo = async () => {
-    const ids = Array.from(selectedCardIds)
-    if (ids.length === 0) return
-    const res = await invoke<{ created: number }>(IPC_CHANNELS.KB_BATCH_CARDS_TO_TODO, { ids })
-    if (res) {
-      setSelectedCardIds(new Set())
-      await bootstrap()
-      toast(`已批量将 ${res.created} 张知识卡片转为跟进待办`)
-    }
-  }
-
-  const resolveConflict = async (id: string, mode: 'replace' | 'coexist' | 'todo') => {
-    await invoke(IPC_CHANNELS.KB_RESOLVE_CONFLICT, { id, mode })
-    await bootstrap()
-    toast(
-      mode === 'replace'
-        ? '已用新版替代并归档旧版（保留历史追溯链）'
-        : mode === 'coexist'
-          ? '已并存保留并记录适用条件'
-          : '已保留冲突并自动生成项目待办'
-    )
-  }
-
   const syncSource = async (id: string) => {
     const res = await invoke<{
       report: { skippedUnchanged: number; parsedFiles: number; keyFilesCount: number; noiseFilesCount: number }
     }>(IPC_CHANNELS.SOURCE_SYNC_NOW, { id, extractMode: 'catalog_only' })
     if (res) {
       await bootstrap()
-      toast(
-        `编目同步完成：跳过未改 ${res.report.skippedUnchanged} 份，更新 ${res.report.parsedFiles} 份（识别 ${res.report.keyFilesCount} 份关键文档），可点击「整理与提炼工作流」精选入库`
-      )
+      toast(`编目同步完成：跳过未改 ${res.report.skippedUnchanged} 份，更新 ${res.report.parsedFiles} 份（识别 ${res.report.keyFilesCount} 份关键文档），可点击「整理与提炼」精选入库`)
     }
   }
 
   const removeSource = async (id: string) => {
-    await invoke(IPC_CHANNELS.SOURCE_REMOVE, { id })
+    if (!await invoke(IPC_CHANNELS.SOURCE_REMOVE, { id })) return
     await bootstrap()
     toast('已移除目录挂载（原文件不受影响，历史交付物引用快照保持完好）')
+  }
+
+  // 状态行旁的轻量刷新：混合目录走 0 Token 本地增量编目，普通目录走编目同步。
+  const resyncSource = (s: DataSource) => {
+    if (s.mixed) void useArchive.getState().run(s.id, { action: 'scan', localOnly: true })
+    else void syncSource(s.id)
+  }
+
+  // ⋯ 菜单里的「立即重新扫描」：混合目录打开整理与提炼执行扫描（尊重目录设置）。
+  const menuResync = (s: DataSource) => {
+    if (s.mixed) useArchive.getState().open(s.id, { action: 'scan' })
+    else void syncSource(s.id)
   }
 
   const savePersonalHabit = async () => {
@@ -409,13 +381,40 @@ export const KbPage: React.FC = () => {
         )}
       </div>
 
+      {report && (kbTab === 'cards' || kbTab === 'review') && (
+        <section className="card card-pad stack gap8" aria-label="本次提炼结果">
+          <div className="between wrap gap8">
+            <strong>已处理 {report.processedFiles} 份 · 新增 {report.createdCards} 张 · 重复 {report.duplicateCards} 条 · 冲突 {report.detectedConflicts} 条
+              {!!report.skippedProjectFiles && ` · 跳过项目资料 ${report.skippedProjectFiles} 份`}</strong>
+            <div className="row gap6">
+              {report.detectedConflicts > 0 && kbTab !== 'review' && <button className="btn soft xs" onClick={() => setKbTab('review')}>查看冲突</button>}
+              <button className="btn ghost xs" onClick={() => useAppStore.setState({ extractionReport: null })}>收起结果</button>
+            </div>
+          </div>
+          <span className="subtle">
+            模型提炼 {report.usedLlmFiles} 份 {report.usedLlmFiles > 0 && report.providerName ? `· ${report.providerName}` : ''}
+            {!!report.skippedLowSignal && ` · 无有效结果 ${report.skippedLowSignal} 份`}
+            {report.lastLlmError && ' · 部分文档已回退到本地摘要'}
+          </span>
+          {!!report.decisions?.length && <details>
+            <summary style={{ cursor: 'pointer' }}>查看重复来源与冲突依据</summary>
+            <div className="stack gap8" style={{ maxHeight: 260, overflowY: 'auto', marginTop: 10 }}>
+              {report.decisions.map((d,i) => <div key={i} className="sub-panel stack gap4">
+                <strong>{d.kind === 'duplicate' ? '重复 · 已复用' : '冲突 · 待裁决'} · {d.title}</strong>
+                <span className="subtle">{d.file}</span><span>{d.reason}</span>
+              </div>)}
+            </div>
+          </details>}
+        </section>
+      )}
+
       {/* Tab 1: 目录挂载与关联（含两阶段整理工作流 + 四列资料引用关联图） */}
       {kbTab === 'sources' && (
         <div className="stack gap14">
           <div className="notice blue between wrap">
             <span className="flex1" style={{ minWidth: 'min(360px, 100%)' }}>
               <strong>两阶段自动归纳工作流（零碎片逐条确认）：</strong>
-              挂载目录先做智能编目与降噪分级，勾选关键文档后由模型工作流<strong>自动归纳直接入库</strong>；仅在发现新旧口径冲突时才推送至「知识冲突裁决」由你人工拍板。
+              挂载目录先做智能编目与降噪分级，提炼时复用重复知识，新增内容自动入库，口径冲突交由你裁决。产品目录下的实施资料只作项目引用。
             </span>
             <button className="btn solid sm" onClick={() => setModal({ type: 'folderScan' })}>
               <FolderSearch size={14} /> 添加本地目录
@@ -432,14 +431,7 @@ export const KbPage: React.FC = () => {
                       {s.name}
                     </strong>
                   </div>
-                  <span className={`pill ${tierColor(s.tier)}`}>{TIER_LABELS[s.tier]}</span>
-                  <span className="pill green">
-                    {s.watchMode === 'realtime'
-                      ? '实时监听变更'
-                      : s.watchMode === 'scheduled'
-                        ? '定时同步'
-                        : '手动触发'}
-                  </span>
+                  <span className={`pill ${tierColor(s.tier)}`}>{s.mixed ? '混合目录' : TIER_LABELS[s.tier]}</span>
                   {s.recursive && <span className="pill">含子目录</span>}
                 </div>
                 <div className="mono subtle" title={s.rootPath}>{s.rootPath}</div>
@@ -447,26 +439,30 @@ export const KbPage: React.FC = () => {
                   <span className="pill">Word {s.stats.docx}</span>
                   <span className="pill">Excel {s.stats.xlsx}</span>
                   <span className="pill">PDF {s.stats.pdf}</span>
+                  <span className="pill">PPT {s.stats.pptx || 0}</span>
                   <span className="pill">MD {s.stats.md}</span>
                   <span className="pill">TXT {s.stats.txt}</span>
                   {s.stats.code > 0 && <span className="pill cyan">源码 {s.stats.code}</span>}
-                  <span className="subtle" title={s.excludeRules}>排除：{s.excludeRules}</span>
+                  <SourceExclusions source={s} />
                 </div>
+                <SourceSyncStatus source={s} onResync={() => resyncSource(s)} />
               </div>
-              <div className="row wrap gap6">
+              <SourceActions sourceId={s.id}>{running => <>
                 <button
                   className="btn solid sm"
-                  onClick={() => setModal({ type: 'curateSource', sourceId: s.id })}
+                  onClick={() => (s.mixed
+                    ? useArchive.getState().open(s.id)
+                    : setModal({ type: 'curateSource', sourceId: s.id }))}
                 >
-                  <Sparkles size={13} /> 整理与提炼工作流
+                  <Sparkles size={13} /> 整理与提炼
                 </button>
-                <button className="btn sm" onClick={() => syncSource(s.id)}>
-                  <RefreshCw size={13} /> 刷新目录编目
-                </button>
-                <button className="btn danger sm" onClick={() => removeSource(s.id)}>
-                  <Trash2 size={13} /> 移除挂载
-                </button>
-              </div>
+                <SourceMoreMenu
+                  source={s}
+                  running={running}
+                  onResync={() => menuResync(s)}
+                  onRemove={() => void removeSource(s.id)}
+                />
+              </>}</SourceActions>
             </div>
           ))}
           {sources.length === 0 && (
@@ -521,227 +517,8 @@ export const KbPage: React.FC = () => {
                 </button>
               ))}
             </div>
-            <select
-              value={typeFilter}
-              onChange={(e) => setTypeFilter(e.target.value as typeof typeFilter)}
-              style={{ maxWidth: 150 }}
-            >
-              <option value="all">全部卡片类型</option>
-              {(
-                [
-                  '业务规则',
-                  '功能能力',
-                  '接口与数据',
-                  '关键决策',
-                  '案例经验',
-                  '待确认项',
-                  '术语与口径',
-                  '项目状态'
-                ] as const
-              ).map((tp) => (
-                <option key={tp} value={tp}>
-                  {tp}
-                </option>
-              ))}
-            </select>
-            {pendingConfirmCount > 0 && (
-              <button
-                className={`btn sm ${typeFilter === '待确认项' ? 'solid' : 'soft'}`}
-                onClick={() => setTypeFilter(typeFilter === '待确认项' ? 'all' : '待确认项')}
-              >
-                <CheckCircle2 size={13} /> 仅看待确认项 ({pendingConfirmCount})
-              </button>
-            )}
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="检索标题、正文或文件出处…"
-              style={{ maxWidth: 260 }}
-            />
           </div>
-
-          {/* Batch selection & operations toolbar */}
-          {filteredCards.length > 0 && (
-            <div
-              className="card card-pad between wrap gap8"
-              style={{ padding: '10px 14px' }}
-            >
-              <div className="row wrap gap6">
-                <button
-                  className="btn ghost xs"
-                  onClick={() => {
-                    if (selectedCardIds.size === filteredCards.length) {
-                      setSelectedCardIds(new Set())
-                    } else {
-                      setSelectedCardIds(new Set(filteredCards.map((c) => c.id)))
-                    }
-                  }}
-                >
-                  {selectedCardIds.size === filteredCards.length
-                    ? '取消全选'
-                    : `全选当前 (${filteredCards.length})`}
-                </button>
-                {pendingConfirmCount > 0 && (
-                  <button
-                    className="btn ghost xs"
-                    onClick={() =>
-                      setSelectedCardIds(
-                        new Set(
-                          filteredCards
-                            .filter((c) => c.cardType === '待确认项')
-                            .map((c) => c.id)
-                        )
-                      )
-                    }
-                  >
-                    仅选待确认项 ({filteredCards.filter((c) => c.cardType === '待确认项').length})
-                  </button>
-                )}
-                {selectedCardIds.size > 0 && (
-                  <button
-                    className="btn ghost xs"
-                    onClick={() => setSelectedCardIds(new Set())}
-                  >
-                    清空勾选
-                  </button>
-                )}
-                <span className="subtle">
-                  已选 <strong>{selectedCardIds.size}</strong> 张卡片
-                </span>
-              </div>
-              <div className="row wrap gap6">
-                <button
-                  className="btn solid xs"
-                  disabled={selectedCardIds.size === 0}
-                  onClick={() => {
-                    const ids = Array.from(selectedCardIds)
-                    setSelectedCardIds(new Set())
-                    setModal({ type: 'batchConfirmCards', cardIds: ids })
-                  }}
-                >
-                  <CheckCircle2 size={12} /> 批量确认结论 ({selectedCardIds.size})
-                </button>
-                <button
-                  className="btn soft xs"
-                  disabled={selectedCardIds.size === 0}
-                  onClick={batchSelectedCardsToTodo}
-                >
-                  <ListTodo size={12} /> 批量转待办 ({selectedCardIds.size})
-                </button>
-                <button
-                  className="btn danger xs"
-                  disabled={selectedCardIds.size === 0}
-                  onClick={batchArchiveSelectedCards}
-                >
-                  <Archive size={12} /> 批量归档 ({selectedCardIds.size})
-                </button>
-              </div>
-            </div>
-          )}
-
-          <div className="card">
-            {filteredCards.map((c) => {
-              const isPendingConfirm = c.cardType === '待确认项'
-              const isChecked = selectedCardIds.has(c.id)
-              return (
-                <div
-                  key={c.id}
-                  className="lrow"
-                  style={{
-                    alignItems: 'flex-start',
-                    background: isChecked
-                      ? 'var(--brand-soft)'
-                      : isPendingConfirm
-                        ? 'var(--amber-soft)'
-                        : undefined
-                  }}
-                >
-                  <input
-                    type="checkbox"
-                    style={{ width: 15, height: 15, marginTop: 3, flexShrink: 0 }}
-                    checked={isChecked}
-                    onChange={() =>
-                      setSelectedCardIds((prev) => {
-                        const next = new Set(prev)
-                        if (next.has(c.id)) next.delete(c.id)
-                        else next.add(c.id)
-                        return next
-                      })
-                    }
-                  />
-                  <div className="col flex1 gap4">
-                    <div className="row wrap gap6">
-                      <span className={`pill ${tierColor(c.tier)}`}>{TIER_LABELS[c.tier]}</span>
-                      <span className={`pill ${isPendingConfirm ? 'amber' : ''}`}>{c.cardType}</span>
-                      <strong>{c.title}</strong>
-                      {c.projectId && (
-                        <span className="subtle">
-                          · {projects.find((p) => p.id === c.projectId)?.name || ''}
-                        </span>
-                      )}
-                    </div>
-                    <div
-                      style={{
-                        fontSize: 12.5,
-                        color: 'var(--text-2)',
-                        lineHeight: 1.6,
-                        whiteSpace: 'pre-wrap'
-                      }}
-                    >
-                      {c.content}
-                    </div>
-                    <div className="row wrap gap10 subtle">
-                      <span className="mono">出处：{c.originLabel}</span>
-                      <span>版本：{c.versionLabel}</span>
-                      <span>被引用 {c.usedCount} 次</span>
-                    </div>
-                  </div>
-                  <div className="row wrap gap6" style={{ justifyContent: 'flex-end', maxWidth: 330 }}>
-                    {isPendingConfirm && (
-                      <>
-                        <button
-                          className="btn solid xs"
-                          onClick={() => setModal({ type: 'confirmCard', cardId: c.id })}
-                        >
-                          <CheckCircle2 size={12} /> 确认结论
-                        </button>
-                        <button className="btn soft xs" onClick={() => convertCardToTodo(c.id)}>
-                          <ListTodo size={12} /> 转待办
-                        </button>
-                      </>
-                    )}
-                    <button
-                      className="btn ghost xs"
-                      onClick={() => setModal({ type: 'editCard', cardId: c.id })}
-                    >
-                      <Edit3 size={12} /> 编辑
-                    </button>
-                    {c.tier === 'project' && (
-                      <button
-                        className="btn purple xs"
-                        onClick={() => setModal({ type: 'promote', cardId: c.id })}
-                      >
-                        <Shield size={12} /> 沉淀至个人层
-                      </button>
-                    )}
-                    <button
-                      className="btn ghost xs"
-                      onClick={() => archiveCard(c.id)}
-                      title="归档（不再参与新检索）"
-                    >
-                      <Archive size={12} /> 归档
-                    </button>
-                  </div>
-                </div>
-              )
-            })}
-            {filteredCards.length === 0 && (
-              <div className="card-pad subtle">
-                暂无匹配的知识卡片。可前往「目录挂载与关联 → 整理与提炼工作流」精选关键文档提炼。
-              </div>
-            )}
-          </div>
+          <KnowledgeLibrary key={tierFilter} tier={tierFilter} pool={cards.filter((c) => tierFilter === 'all' || (c.tier === tierFilter && !c.projectReference))} />
         </div>
       )}
 
@@ -757,7 +534,7 @@ export const KbPage: React.FC = () => {
             <div className="between wrap">
               <div>
                 <h3 style={{ fontSize: 14.5 }}>待人工裁决的口径冲突（{conflicts.length}）</h3>
-                <span className="subtle">严禁默默覆盖旧结论，请逐条选择「以新版替代 / 并存备注条件 / 转待办跟进」</span>
+                <span className="subtle">可采用新版、保留旧版、AI 整合、并存或转待办。AI 整合稿经你确认后才会生效。</span>
               </div>
             </div>
             <div className="stack gap10">
@@ -783,20 +560,10 @@ export const KbPage: React.FC = () => {
                     </div>
                   </div>
                   <div className="notice amber">
-                    <strong>AI 裁决建议：</strong>
+                    <strong>提请核对的原因：</strong>
                     {cf.aiAdvice}
                   </div>
-                  <div className="row wrap gap8">
-                    <button className="btn solid sm" onClick={() => resolveConflict(cf.id, 'replace')}>
-                      以新版替代并归档旧版
-                    </button>
-                    <button className="btn soft sm" onClick={() => resolveConflict(cf.id, 'coexist')}>
-                      并存并备注适用条件
-                    </button>
-                    <button className="btn sm" onClick={() => resolveConflict(cf.id, 'todo')}>
-                      暂不裁决，转为项目待办
-                    </button>
-                  </div>
+                  <ConflictActions key={cf.oldCardId} id={cf.id} />
                 </div>
               ))}
               {conflicts.length === 0 && (
@@ -806,6 +573,8 @@ export const KbPage: React.FC = () => {
               )}
             </div>
           </div>
+
+          <ConflictHistory />
 
           {/* Quiet 1-click cleanup ONLY if legacy pre-upgrade pending_review items still exist */}
           {legacyQueue.length > 0 && (
@@ -879,7 +648,7 @@ export const KbPage: React.FC = () => {
               <strong>已沉淀知识类别：</strong>
               {personalProfile && personalProfile.domains.length > 0
                 ? personalProfile.domains.join(' · ')
-                : '暂无沉淀，扫描个人目录或将项目卡片脱敏晋升后自动汇总'}
+                : '暂无沉淀，扫描个人目录或从产品、项目卡片抽取个人知识后自动汇总'}
             </div>
             {personalProfile && personalProfile.benchmarks.length > 0 && (
               <div className="tbl-wrap">

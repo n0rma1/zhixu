@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react'
 import { HelpCircle, Moon, Search, Sun } from 'lucide-react'
-import { IPC_EVENTS } from '@shared/ipc/channels'
+import { IPC_EVENTS, type DocClassifyProgressEvent } from '@shared/ipc/channels'
 import logoImg from './assets/logo.png'
 import { AiCanvas } from './components/AiCanvas'
 import { AiDock } from './components/AiDock'
@@ -14,6 +14,9 @@ import { PlanPage } from './pages/PlanPage'
 import { ProjectDetailPage, ProjectsPage } from './pages/ProjectsPage'
 import { StudioPage } from './pages/StudioPage'
 import { TemplatesPage } from './pages/TemplatesPage'
+import { observeSourceJobs } from './stores/sourceJobs'
+import { useArchive, type ArchiveProgress } from './stores/archive'
+import { useDocClassification } from './stores/docClassification'
 import { useAppStore } from './stores/appStore'
 
 export const App: React.FC = () => {
@@ -29,6 +32,7 @@ export const App: React.FC = () => {
     todos,
     providers,
     activePage,
+    activeProjectId,
     aiCanvas,
     modal,
     toasts,
@@ -37,7 +41,6 @@ export const App: React.FC = () => {
     setPage,
     toggleDrawer,
     setModal,
-    updateJobProgress,
     toast
   } = useAppStore()
 
@@ -71,23 +74,32 @@ export const App: React.FC = () => {
 
     const unsubs = [
       window.zhixu.on(IPC_EVENTS.APP_SHORTCUT_TRIGGERED, () => toggleDrawer()),
-      window.zhixu.on(IPC_EVENTS.JOB_PROGRESS, (p) => {
-        const prog = p as {
-          jobType?: 'folder_scan' | 'card_extract'
-          sourceId?: string
-          current: number
-          total: number
-          file: string
-        }
-        updateJobProgress(prog)
+      window.zhixu.on(IPC_EVENTS.ARCHIVE_PROGRESS, (p) => {
+        const progress = p as ArchiveProgress
+        if (useArchive.getState().sourceId === progress.sourceId) useArchive.setState({progress})
       }),
-      window.zhixu.on(IPC_EVENTS.KB_QUEUE_UPDATED, () => {
+      observeSourceJobs((job, restored) => {
+        if (job.jobType === 'folder_preview') return
+        // 静默的本地 0-Token 扫描完成后静默刷新（更新卡片「上次扫描」与编目结果）。
+        if (restored || job.status === 'cancelled' || job.status === 'failed' || job.silent) void bootstrap()
+        if (job.jobType === 'archive_scan') {
+          const archive = useArchive.getState()
+          if (!archive.busy && archive.sourceId === job.sourceId) {
+            void archive.run(job.sourceId, { action: 'list' })
+          }
+        }
+      }),
+      window.zhixu.on(IPC_EVENTS.KB_QUEUE_UPDATED, (event) => {
+        if ((event as {archive?:boolean})?.archive && useArchive.getState().busy) return
         bootstrap()
         toast('后台监听发现本地文档变更，目录编目已更新')
       }),
       window.zhixu.on(IPC_EVENTS.KB_CONFLICT_DETECTED, () => {
         bootstrap()
         toast('检测到新的知识口径冲突，请前往「知识与配置 → 知识冲突裁决」拍板')
+      }),
+      window.zhixu.on(IPC_EVENTS.DOC_CLASSIFY_PROGRESS, (event) => {
+        useDocClassification.getState().handleProgress(event as DocClassifyProgressEvent)
       })
     ]
 
@@ -132,7 +144,7 @@ export const App: React.FC = () => {
       case 'projects':
         return <ProjectsPage />
       case 'project':
-        return <ProjectDetailPage />
+        return <ProjectDetailPage key={activeProjectId} />
       case 'plan':
         return <PlanPage />
       case 'deliverables':
@@ -207,7 +219,7 @@ export const App: React.FC = () => {
         >
           <span className={`status-dot ${dotCls}`} />
           <span className="ellipsis" style={{ maxWidth: 210 }}>
-            {(activeProvider?.name || '本地 CCR').split('（')[0]} · 监听 {sources.length} 目录
+            {(activeProvider?.name || '本地 Claude Code CLI').split('（')[0]} · 监听 {sources.length} 目录
           </span>
         </button>
 

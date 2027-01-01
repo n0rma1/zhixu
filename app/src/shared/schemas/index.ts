@@ -1,4 +1,19 @@
+import { DEFAULT_EXCLUDE_RULES } from '../source-exclusions'
 import { z } from 'zod'
+import { CONFLICT_MODES } from '../types/domain'
+import { DOC_CATEGORIES } from '../doc-categories'
+
+export const MergeContentSchema = z.object({
+  title: z.string().trim().min(1, '请填写整合标题'),
+  content: z.string().trim().min(1, '请填写整合内容')
+})
+
+export const ConflictResolutionSchema = z.object({
+  id: z.string().min(1),
+  mode: z.enum(CONFLICT_MODES),
+  note: z.string().optional(),
+  draft: MergeContentSchema.extend({ revision: z.string().min(1) }).optional()
+})
 
 export const WorkLineSchema = z.enum(['产品', '售前', '交付实施'])
 export const TemplateGroupSchema = z.enum(['产品', '售前', '交付实施', '通用能力'])
@@ -39,19 +54,25 @@ export const SourceCreateSchema = z.object({
   recursive: z.boolean().default(true),
   includeExts: z
     .array(z.string())
-    .default(['docx', 'xlsx', 'xls', 'csv', 'pdf', 'md', 'txt', 'code']),
+    .default(['docx', 'xlsx', 'xls', 'csv', 'pdf', 'md', 'txt', 'code', 'pptx', 'ppt']),
   excludeRules: z
     .string()
-    .default('node_modules/, .git/, ~$*, .DS_Store, dist/, build/'),
+    .default(DEFAULT_EXCLUDE_RULES),
+  skipArchived: z.boolean().default(true),
   watchMode: WatchModeSchema.default('realtime'),
   autoApproveThreshold: z.number().int().min(50).max(100).nullable().optional()
 })
 
+export const DomainAliasesSchema = z.array(z.string().trim().min(1).max(32)).max(8).optional().catch([])
+
 export const ExtractedCardItemSchema = z.object({
+  domainAliases: DomainAliasesSchema,
+  categoryPath: z.string().trim().nullish().catch(null),
   cardType: KnowledgeCardTypeSchema,
   title: z.string().min(2).max(140),
   content: z.string().min(5).max(2000),
   originAnchor: z.string().default(''),
+  applicableCondition: z.string().trim().nullish(),
   confidence: z.number().int().min(0).max(100).default(88)
 })
 
@@ -128,6 +149,32 @@ export const TodoCreateSchema = z.object({
   sourceType: z.enum(['meeting', 'qa', 'conflict', 'plan', 'manual']).default('manual'),
   refType: z.enum(['deliverable', 'conflict', 'plan_task']).nullable().optional(),
   refId: z.string().nullable().optional()
+})
+
+// Raw model output for key-document role classification. Dates/values are
+// normalized by the caller; only the category is strictly constrained here.
+export const DocCategoryBatchSchema = z.object({
+  items: z.array(
+    z.object({
+      index: z.number().int().min(0),
+      category: z.enum(DOC_CATEGORIES),
+      reason: z.string().max(120).default('')
+    })
+  )
+})
+
+// Raw model output for plan-task extraction from spreadsheets / md docs. The
+// worker normalizes dates and maps priority/status onto the enum values.
+export const ExtractedPlanTaskSchema = z.object({
+  name: z.string().min(1).max(200),
+  startDate: z.string().nullish().catch(null),
+  endDate: z.string().nullish().catch(null),
+  role: z.string().default(''),
+  priority: z.string().default(''),
+  status: z.string().default(''),
+  pct: z.number().int().min(0).max(100).catch(0),
+  isMilestone: z.boolean().default(false),
+  note: z.string().default('')
 })
 
 export const ProviderUpsertSchema = z.object({

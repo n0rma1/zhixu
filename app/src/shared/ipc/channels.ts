@@ -13,6 +13,42 @@ export type IpcResult<T> =
   | { ok: true; data: T }
   | { ok: false; code: ErrorCode; message: string; details?: unknown }
 
+/** current is the file being processed. Only a terminal status ends the job. */
+export interface SourceJobProgress {
+  jobId: string
+  requestId?: string
+  sourceId: string
+  name: string
+  jobType: 'folder_scan' | 'folder_preview' | 'card_extract' | 'archive_scan'
+  status: 'running' | 'cancelling' | 'cancelled' | 'done' | 'failed' | 'paused'
+  current: number
+  total: number
+  file: string
+  startedAt: number
+  /**
+   * 本地 0-Token 扫描静默标记：事件照常发出（供卡片同步状态与弹窗刷新），
+   * 但渲染层不进入右下角任务队列，仅由卡片状态行的「正在扫描…」呈现。
+   */
+  silent?: boolean
+}
+
+/**
+ * Emitted while the worker classifies one batch for the AI reclassification
+ * dialog: the renderer matches `batchIndex` against its in-flight batch and
+ * renders the stage (prepare → model → parse) plus the representative doc
+ * names and engine name in real time.
+ */
+export interface DocClassifyProgressEvent {
+  stage: 'prepare' | 'model' | 'parse'
+  /** Batch index echoed back from the renderer's request payload. */
+  batchIndex: number
+  docCount: number
+  /** File names of the docs in this batch, for the live "analyzing…" line. */
+  docNames: string[]
+  /** Model engine display name, known once the provider is resolved. */
+  providerName?: string
+}
+
 export const IPC_CHANNELS = {
   // App & System
   APP_GET_BOOTSTRAP: 'app:getBootstrap',
@@ -35,17 +71,27 @@ export const IPC_CHANNELS = {
   PROJECT_HANDOFF_TO_DELIVERY: 'project:handoffToDelivery',
 
   // Data Sources
+  SOURCE_ACTIVE_JOBS: 'source:activeJobs',
+  SOURCE_CANCEL_JOB: 'source:cancelJob',
+  SOURCE_SET_SKIP_ARCHIVED: 'source:setSkipArchived',
+  SOURCE_ARCHIVE: 'source:archive',
   SOURCE_PREVIEW_SCAN: 'source:previewScan',
   SOURCE_CREATE: 'source:create',
   SOURCE_LIST: 'source:list',
   SOURCE_LIST_FILES: 'source:listFiles',
   SOURCE_LIST_KEY_DOCS: 'source:listKeyDocs',
+  SOURCE_LIST_DEMOTED_DOCS: 'source:listDemotedDocs',
+  SOURCE_UPDATE_FILE_ROLE: 'source:updateFileRole',
   SOURCE_GET_FILE_CONTENT: 'source:getFileContent',
   SOURCE_CURATE_FILES: 'source:curateFiles',
   SOURCE_SYNC_NOW: 'source:syncNow',
   SOURCE_REMOVE: 'source:remove',
 
   // Knowledge Base
+  KB_LIBRARY_CHANGE: 'kb:libraryChange',
+  KB_ORGANIZE: 'kb:organize',
+  KB_COMPOSE: 'kb:compose',
+  KB_APPLY_COMPOSITION: 'kb:applyComposition',
   KB_LIST_CARDS: 'kb:listCards',
   KB_GET_CARD: 'kb:getCard',
   KB_CREATE_CARD: 'kb:createCard',
@@ -61,7 +107,12 @@ export const IPC_CHANNELS = {
   KB_BATCH_APPROVE_QUEUE: 'kb:batchApproveQueue',
   KB_BATCH_REJECT_QUEUE: 'kb:batchRejectQueue',
   KB_LIST_CONFLICTS: 'kb:listConflicts',
+  KB_PREVIEW_CONFLICT_MERGE: 'kb:previewConflictMerge',
   KB_RESOLVE_CONFLICT: 'kb:resolveConflict',
+  KB_CLASSIFY_DOCS_BATCH: 'kb:classifyDocsBatch',
+  KB_CLASSIFY_DOCS_APPLY: 'kb:classifyDocsApply',
+  KB_EXTRACT_PERSONAL: 'kb:extractPersonal',
+  KB_CONFIRM_PERSONAL: 'kb:confirmPersonal',
   KB_PREVIEW_PROMOTE: 'kb:previewPromote',
   KB_CONFIRM_PROMOTE: 'kb:confirmPromote',
   KB_GET_PERSONAL_PROFILE: 'kb:getPersonalProfile',
@@ -106,6 +157,8 @@ export const IPC_CHANNELS = {
   PLAN_LIST_TASKS: 'plan:listTasks',
   PLAN_UPSERT_TASK: 'plan:upsertTask',
   PLAN_DELETE_TASK: 'plan:deleteTask',
+  PLAN_EXTRACT_PREVIEW: 'plan:extractPreview',
+  PLAN_IMPORT_TASKS: 'plan:importTasks',
   PLAN_GENERATE_WEEKLY_REPORT: 'plan:generateWeeklyReport',
   TODO_LIST: 'todo:list',
   TODO_CREATE: 'todo:create',
@@ -135,17 +188,22 @@ export const IPC_CHANNELS = {
   ASSISTANT_ARCHIVE_TROUBLESHOOT: 'assistant:archiveTroubleshootReport',
   ASSISTANT_CLEAR_HISTORY: 'assistant:clearHistory',
   ASSISTANT_SUGGEST_PROMPTS: 'assistant:suggestPrompts',
-  ASSISTANT_BUILD_CANVAS: 'assistant:buildCanvas'
+  ASSISTANT_BUILD_CANVAS: 'assistant:buildCanvas',
+  PPT_OCR_DETECT: 'ppt:ocrDetect',
+  PPT_OCR_INSTALL: 'ppt:ocrInstall',
 } as const
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS]
 
 export const IPC_EVENTS = {
+  ARCHIVE_PROGRESS: 'event:archiveProgress',
   APP_SHORTCUT_TRIGGERED: 'app:shortcutTriggered',
   JOB_PROGRESS: 'job:progress',
   SOURCE_FILE_CHANGED: 'source:fileChanged',
   KB_QUEUE_UPDATED: 'kb:queueUpdated',
   KB_CONFLICT_DETECTED: 'kb:conflictDetected',
+  /** Live stage progress of one AI doc-classification batch (kb:classifyDocsBatch). */
+  DOC_CLASSIFY_PROGRESS: 'kb:docClassifyProgress',
   GENERATION_CHUNK: 'generation:chunk',
   GENERATION_SECTION_DONE: 'generation:sectionDone',
   GENERATION_COMPLETED: 'generation:completed',

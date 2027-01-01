@@ -4,12 +4,15 @@ import { safeStorage } from 'electron'
  * Encrypts & decrypts API keys strictly inside Main Process via macOS Keychain / Windows DPAPI.
  * Secrets are never stored in plaintext config files or logged.
  */
-export function encryptApiKey(plainText: string): string {
+export function encryptApiKey(plainText: string): string | null {
   if (!plainText) return ''
-  if (safeStorage.isEncryptionAvailable()) {
+  try {
+    if (!safeStorage.isEncryptionAvailable() ||
+        (process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text')) return null
     return `safe:${safeStorage.encryptString(plainText).toString('base64')}`
+  } catch {
+    return null
   }
-  return `b64:${Buffer.from(plainText, 'utf8').toString('base64')}`
 }
 
 export function decryptApiKey(stored: string): string | null {

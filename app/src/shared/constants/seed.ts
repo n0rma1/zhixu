@@ -35,22 +35,22 @@ export interface DefaultProviderSeed {
   config: Record<string, unknown>
 }
 
+export const CLAUDE_CLI_NAME = '本地 Claude Code CLI'
+export const CLAUDE_CLI_DESC = '直接运行 claude -p，使用本机 Claude Code 的登录与模型配置。'
+
 export const DEFAULT_PROVIDERS: DefaultProviderSeed[] = [
   {
     id: 'ccr',
-    name: '本地 CCR / Claude Code CLI',
+    name: CLAUDE_CLI_NAME,
     type: 'ccr',
     isDefault: true,
     maskEnabled: false,
     status: 'online',
     config: {
-      endpoint: 'http://127.0.0.1:3456/v1/messages',
-      mode: 'gateway',
-      routeModel: 'default',
-      cliCmd: '',
+      binPath: '',
       timeoutMs: 180000,
       maxConcurrency: 3,
-      desc: '默认模型引擎：优先直连本机 CCR 网关，未启动网关时自动探测并回退本机 ccr / claude CLI 非交互调用。'
+      desc: CLAUDE_CLI_DESC
     }
   },
   {
@@ -66,21 +66,6 @@ export const DEFAULT_PROVIDERS: DefaultProviderSeed[] = [
       timeoutMs: 180000,
       maxConcurrency: 2,
       desc: '内置可切换：自动探测本机 PATH 与 ChatGPT/Codex 桌面端内置 CLI，强制只读沙箱，擅长代码解读与详细设计。'
-    }
-  },
-  {
-    id: 'cloud_ds',
-    name: 'DeepSeek-V3（云端 OpenAI 兼容）',
-    type: 'openai',
-    isDefault: false,
-    maskEnabled: true,
-    status: 'configured',
-    config: {
-      endpoint: 'https://api.deepseek.com/v1',
-      model: 'deepseek-chat',
-      timeoutMs: 120000,
-      maxConcurrency: 4,
-      desc: '云端配置示例：API Key 存入系统密钥链，发送前自动经脱敏网关替换敏感实体。'
     }
   },
   {
@@ -106,6 +91,6 @@ export const DEFAULT_TASK_ROUTES: Array<{ taskType: string; providerId: string }
   { taskType: 'draft', providerId: 'ccr' },
   { taskType: 'code', providerId: 'codex' },
   { taskType: 'qa', providerId: 'ccr' },
-  { taskType: 'template', providerId: 'cloud_ds' },
+  { taskType: 'template', providerId: 'ccr' },
   { taskType: 'embedding', providerId: 'local_ollama' }
 ]

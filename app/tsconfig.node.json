@@ -24,6 +24,9 @@
     "src/main/**/*",
     "src/preload/**/*",
     "src/worker/**/*",
+    "src/renderer/stores/personalExtraction.ts",
+    "src/renderer/stores/docClassification.ts",
+    "src/renderer/components/menuPosition.ts",
     "tests/**/*"
   ]
 }

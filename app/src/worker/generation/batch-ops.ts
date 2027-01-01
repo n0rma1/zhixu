@@ -276,6 +276,17 @@ export async function tryExecuteBatchInstruction(
 ): Promise<BatchOpResult | null> {
   if (!looksLikeBatchInstruction(input.question)) return null
 
+  // Never let the fallback "replace" strategy handle an integration or keep-old request.
+  if (/冲突/.test(input.question) && /整合|合并|保留旧|沿用旧/.test(input.question)) {
+    return {
+      handled: true,
+      providerName: '本地规则引擎',
+      usedLlm: false,
+      affectedCount: 0,
+      content: '请在「知识与配置 → 知识冲突裁决」逐条选择保留旧版或 AI 整合，核对后生效。'
+    }
+  }
+
   const queue = repos.kb.listQueue()
   const projectCards = input.projectId
     ? repos.kb.listCards({ projectId: input.projectId, status: 'active' })

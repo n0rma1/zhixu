@@ -11,6 +11,7 @@ export interface ModelRequest {
   temperature?: number
   maxTokens?: number
   jsonMode?: boolean
+  maxServerRetries?: number
   signal?: AbortSignal
   projectId?: string
   providerIdOverride?: string

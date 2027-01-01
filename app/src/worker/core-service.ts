@@ -1,7 +1,13 @@
+import { ArchiveService } from './ingestion/archive'
+import { SourceJobs } from './ingestion/source-jobs'
+import { baseUrl, canReuseKey, cloudConfigIssue, isCloudProtocol } from '../shared/cloud-model'
 import fs from 'fs'
 import path from 'path'
+import { isWorkspaceCard } from '../shared/project-knowledge'
 import { IPC_CHANNELS, IPC_EVENTS } from '../shared/ipc/channels'
+import { DOC_CATEGORIES } from '../shared/doc-categories'
 import {
+  ConflictResolutionSchema,
   GenerationStartSchema,
   PlanTaskUpsertSchema,
   ProjectCreateSchema,
@@ -12,9 +18,11 @@ import {
 } from '../shared/schemas'
 import type {
   BootstrapPayload,
+  DataSource,
   DeliverableContent,
   DeliverableStatus,
   ExportFormat,
+  FileDocRole,
   GlobalSearchResult,
   KnowledgeCardType,
   KnowledgeTier,
@@ -48,11 +56,18 @@ import {
 } from './generation/pipeline'
 import { extractFullTextFromContent, extractReqIds, runDeterministicQaCheck } from './generation/qa-checker'
 import { parseSampleToTemplateDraft } from './generation/template-parser'
+import { KnowledgeLibraryService } from './ingestion/library'
+import { previewConflictMerge } from './ingestion/conflict-merge'
 import { parseLocalFile } from './ingestion/parsers'
 import { buildDocumentRichPreview } from './ingestion/parsers/preview'
+import { confirmPersonalKnowledge, extractPersonalKnowledge } from './ingestion/personal-knowledge'
 import { buildPromotePreview, confirmPromoteCard } from './ingestion/promote'
-import { curateSelectedFiles, previewDirectoryScan, syncDataSource } from './ingestion/scanner'
+import { classifyDocBatch, CLASSIFY_BATCH_SIZE } from './ingestion/doc-classify'
+import { previewPlanExtraction } from './ingestion/plan-extract'
+import { curateSelectedFiles, previewDirectoryScan, syncDataSource, type SyncReport } from './ingestion/scanner'
+import { AutoScanScheduler } from './ingestion/auto-scan'
 import { SourceWatcherManager } from './ingestion/watcher'
+import { discoverClaudeBinary } from './models/cli-discovery'
 import { ModelGateway, type SecretResolver } from './models/gateway'
 
 export type EventEmitterFn = (event: string, payload: unknown) => void
@@ -61,8 +76,13 @@ export type SecretEncryptorFn = (plain: string) => Promise<string>
 export class ZhixuCoreService {
   readonly dbCtx: ZhixuDbContext
   readonly repos: Repositories
+  readonly library: KnowledgeLibraryService
+  readonly archive: ArchiveService
   readonly gateway: ModelGateway
   readonly watcher: SourceWatcherManager
+  readonly autoScan: AutoScanScheduler
+  private readonly sourceJobs: SourceJobs
+  private readonly changedDuringJob = new Set<string>()
   private readonly activeAborts = new Map<string, AbortController>()
 
   constructor(
@@ -77,49 +97,128 @@ export class ZhixuCoreService {
     this.repos = createRepositories(this.dbCtx.db, dataDir)
     ensureBaseDefaults(this.repos, dataDir)
     this.gateway = new ModelGateway(this.repos, decryptSecret)
+    this.library = new KnowledgeLibraryService(this.dbCtx.db, this.repos, this.gateway)
+    this.sourceJobs = new SourceJobs(progress => {
+      this.emitEvent(IPC_EVENTS.JOB_PROGRESS, progress)
+      const { sourceId, jobType, status } = progress
+      if (!sourceId) return
+      if (jobType === 'archive_scan' && status === 'running') {
+        this.emitEvent(IPC_EVENTS.ARCHIVE_PROGRESS, progress)
+      }
+      if (status === 'cancelled') this.discardWatchChanges(sourceId)
+      if (status === 'done' && this.changedDuringJob.delete(sourceId)) this.scanChangedSource(sourceId)
+    })
+    this.archive = new ArchiveService(this.dbCtx.db, this.repos, this.gateway, this.sourceJobs,
+      () => this.emitEvent(IPC_EVENTS.KB_QUEUE_UPDATED,{archive:true}))
     this.watcher = new SourceWatcherManager((sourceId, paths) => {
       this.emitEvent(IPC_EVENTS.SOURCE_FILE_CHANGED, { sourceId, paths })
-      const src = this.repos.kb.getSource(sourceId)
-      if (src) {
-        syncDataSource(this.repos, this.gateway, src, { useLlm: false })
-          .then((report) => {
-            if (report.createdCards > 0) this.emitEvent(IPC_EVENTS.KB_QUEUE_UPDATED, report)
-            if (report.detectedConflicts > 0) this.emitEvent(IPC_EVENTS.KB_CONFLICT_DETECTED, report)
-          })
-          .catch(() => {})
-      }
+      this.scanChangedSource(sourceId)
+    })
+    // Timed zero-token fallback sweep: the realtime watcher only covers
+    // realtime mounts and can miss events, so every mounted, non-paused
+    // source is re-checked on a fixed interval (re-entry safe, cleared on dispose).
+    this.autoScan = new AutoScanScheduler({
+      listSources: () => this.repos.kb.listSources(),
+      shouldSkip: (s) => !!this.sourceJobs.forSource(s.id) || (s.mixed === true && this.archive.paused(s.id)),
+      scan: (s) => this.scanChangedSource(s.id)
     })
   }
 
-  startWatchers(): void {
+  private discardWatchChanges(id: string) {
+    this.changedDuringJob.delete(id)
+    this.watcher.clearPending(id)
+  }
+
+  private scanChangedSource(id: string) {
+    // Coalesce notifications during a scan. A cancelled run must not restart itself.
+    if (this.sourceJobs.forSource(id)) {
+      this.changedDuringJob.add(id)
+      return
+    }
+    const src = this.repos.kb.getSource(id)
+    if (!src) return
+    if (src.mixed) {
+      if (this.archive.paused(id)) {
+        this.changedDuringJob.add(id)
+        return
+      }
+      // Background auto-triggered scans stay strictly zero-token:
+      // rule-based screening only, never a silent model call.
+      void this.archive.run(src, { action: 'scan', localOnly: true }).catch(() => {})
+      return
+    }
+    void this.scanSource(src, { useLlm: false }).then(({ report }) => {
+      this.notifyScanChanges(report)
+    }).catch(() => {})
+  }
+
+  /** Notifies the renderer on the existing event channels once a background scan changed something. */
+  private notifyScanChanges(report: SyncReport) {
+    if (report.parsedFiles > 0 || report.removedFiles > 0 || report.createdCards > 0 ||
+        report.detectedConflicts > 0) {
+      this.emitEvent(IPC_EVENTS.KB_QUEUE_UPDATED, report)
+    }
+    if (report.detectedConflicts > 0) this.emitEvent(IPC_EVENTS.KB_CONFLICT_DETECTED, report)
+  }
+
+  private async scanSource(src: DataSource, input: Record<string, unknown>, requestId?: string) {
+    const report = await this.sourceJobs.run('folder_scan', { ...src, requestId }, job =>
+      syncDataSource(this.repos, this.gateway, src, {
+        ...job,
+        // Catalog scans are strictly zero-token unless a caller explicitly
+        // opts in; AI classification is a separate, user-initiated action
+        // (reclassification entry / curation with extraction).
+        useLlm: input.useLlm === true,
+        pptOnly: input.pptOnly === true,
+        pptOcr: input.pptOcr === true,
+        extractMode: input.extractMode === 'key_only' || input.extractMode === 'all' ? input.extractMode : 'catalog_only'
+      }),
+    // 本地 0-Token 编目一律静默（挂载首扫 / 手动刷新 / 监听与定时兜底）：
+    // 不进右下角任务队列，仅由目录卡片的同步状态行呈现。
+    undefined, { silent: input.useLlm !== true })
+    return { source: this.repos.kb.getSource(src.id)!, report }
+  }
+
+  startBackgroundSync(): void {
     for (const s of this.repos.kb.listSources()) {
       this.watcher.watchSource(s)
     }
+    this.autoScan.start()
   }
 
   dispose(): void {
+    this.autoScan.stop()
     this.watcher.closeAll()
+    for (const job of this.sourceJobs.list()) this.sourceJobs.cancel(job.jobId)
     for (const c of this.activeAborts.values()) c.abort()
     this.activeAborts.clear()
     this.dbCtx.close()
   }
 
+  private listModelProviders() {
+    return this.repos.settings.listProviders().map(p => p.type === 'ccr'
+      ? { ...p, detectedBinPath: discoverClaudeBinary(p.config.binPath) || undefined }
+      : p)
+  }
+
   getBootstrap(): BootstrapPayload {
+    const cards = this.repos.kb.listCards({ status: 'active' })
     return {
+      library: this.library.load(cards),
       platform: process.platform as 'darwin' | 'win32' | 'linux',
       appVersion: this.appVersion,
       settings: this.repos.settings.getSettings(),
       products: this.repos.projects.listProducts(),
       projects: this.repos.projects.listProjects(),
       sources: this.repos.kb.listSources(),
-      cards: this.repos.kb.listCards({ status: 'active' }),
+      cards,
       queue: this.repos.kb.listQueue(),
       conflicts: this.repos.kb.listConflicts('open'),
       templates: this.repos.templates.listTemplates(),
       deliverables: this.repos.deliverables.listDeliverables(),
       planTasks: this.repos.plan.listTasks(),
       todos: this.repos.plan.listTodos(),
-      providers: this.repos.settings.listProviders(),
+      providers: this.listModelProviders(),
       taskRoutes: this.repos.settings.getTaskRoutes(),
       assistantSessions: this.repos.plan.listAssistantSessions(),
       assistantMessages: this.repos.plan.listAssistantMessages(),
@@ -130,12 +229,14 @@ export class ZhixuCoreService {
   async handleRpc(channel: string, payload: unknown): Promise<unknown> {
     const p = (payload ?? {}) as Record<string, unknown>
 
+    const requestId = typeof p.requestId === 'string' && p.requestId.length <= 128 ? p.requestId : undefined
     switch (channel) {
       case IPC_CHANNELS.APP_GET_BOOTSTRAP:
         return this.getBootstrap()
 
       case IPC_CHANNELS.APP_RESET_DEMO_DATA:
       case IPC_CHANNELS.APP_CLEAR_DEMO_DATA:
+        if (this.sourceJobs.list().length) throw new Error('仍有目录任务在执行，请先取消或等待结束')
         clearBusinessData(this.dbCtx.db)
         ensureBaseDefaults(this.repos, this.dataDir)
         return this.getBootstrap()
@@ -194,13 +295,42 @@ export class ZhixuCoreService {
         return this.repos.projects.handoffPresalesToDelivery(String(p.projectId))
 
       // ==================== Data Sources ====================
-      case IPC_CHANNELS.SOURCE_PREVIEW_SCAN:
-        return previewDirectoryScan({
-          rootPath: String(p.rootPath || ''),
-          recursive: p.recursive !== false,
-          includeExts: Array.isArray(p.includeExts) ? (p.includeExts as string[]) : undefined,
-          excludeRules: typeof p.excludeRules === 'string' ? p.excludeRules : undefined
-        })
+      case IPC_CHANNELS.SOURCE_ACTIVE_JOBS:
+        return this.sourceJobs.list()
+      case IPC_CHANNELS.SOURCE_CANCEL_JOB:
+        return { accepted: this.sourceJobs.cancel(String(p.jobId || '')) }
+      case IPC_CHANNELS.SOURCE_SET_SKIP_ARCHIVED: {
+        const id = String(p.id)
+        if (this.sourceJobs.forSource(id)) throw new Error('请先结束该目录的扫描或提炼')
+        if (typeof p.skipArchived !== 'boolean') throw new Error('请选择是否跳过归档目录')
+        const source = this.repos.kb.setSkipArchived(id, p.skipArchived)
+        this.discardWatchChanges(id)
+        this.watcher.watchSource(source)
+        return source
+      }
+      case IPC_CHANNELS.SOURCE_PREVIEW_SCAN: {
+        const rootPath = String(p.rootPath || '')
+        return this.sourceJobs.run('folder_preview', { id: '', name: path.basename(rootPath), requestId }, job =>
+          previewDirectoryScan({
+            rootPath,
+            skipArchived: p.skipArchived !== false,
+            recursive: p.recursive !== false,
+            includeExts: Array.isArray(p.includeExts) ? (p.includeExts as string[]) : undefined,
+            excludeRules: typeof p.excludeRules === 'string' ? p.excludeRules : undefined
+          }, job.signal))
+      }
+      case IPC_CHANNELS.SOURCE_ARCHIVE: {
+        const source = this.repos.kb.getSource(String(p.sourceId))
+        if (!source) throw new Error('资料源不存在')
+        if (p.action === 'enable') {
+          if (this.sourceJobs.forSource(source.id)) throw new Error('请先结束该目录的扫描或提炼')
+          if (!source.mixed) this.archive.enable(source, {useAi:p.useAi === true,autoMatch:false}, true)
+          return this.archive.run(this.repos.kb.getSource(source.id)!, {action:'scan'})
+        }
+        const result = await this.archive.run(source,p)
+        if (p.action === 'cancel') this.discardWatchChanges(source.id)
+        return result
+      }
       case IPC_CHANNELS.SOURCE_LIST:
         return this.repos.kb.listSources()
       case IPC_CHANNELS.SOURCE_LIST_FILES:
@@ -211,10 +341,31 @@ export class ZhixuCoreService {
           sourceId: typeof p.sourceId === 'string' && p.sourceId ? p.sourceId : undefined,
           includeReference: Boolean(p.includeReference)
         })
+      case IPC_CHANNELS.SOURCE_LIST_DEMOTED_DOCS:
+        return this.repos.kb.listDemotedDocuments({
+          projectId: typeof p.projectId === 'string' && p.projectId ? p.projectId : undefined,
+          sourceId: typeof p.sourceId === 'string' && p.sourceId ? p.sourceId : undefined
+        })
+      case IPC_CHANNELS.SOURCE_UPDATE_FILE_ROLE: {
+        const rawFileIds = Array.isArray(p.rawFileIds)
+          ? (p.rawFileIds as unknown[]).filter((x): x is string => typeof x === 'string')
+          : []
+        const docRole = p.docRole as FileDocRole
+        if (!rawFileIds.length) throw new Error('请选择需要调整的文档')
+        if (docRole !== 'key' && docRole !== 'reference' && docRole !== 'noise') throw new Error('无效的文档角色')
+        const result = this.repos.kb.updateDocRoles({ rawFileIds, docRole, archiveCards: p.archiveCards === true })
+        this.repos.settings.logAudit('source:updateFileRole', 'raw_file', null, {
+          docRole,
+          files: rawFileIds.length,
+          archivedCards: result.archivedCards
+        })
+        return result
+      }
       case IPC_CHANNELS.SOURCE_GET_FILE_CONTENT: {
         const rawFileId = String(p.rawFileId || '')
         const file = this.repos.kb.getCatalogedFileById(rawFileId)
         if (!file) throw new Error('未找到指定文档记录')
+        this.repos.kb.assertReadableVersion(file)
         let chunks = this.repos.kb.getFileChunksWithMeta(rawFileId)
         if (chunks.length === 0 && fs.existsSync(file.absPath)) {
           const parsed = await parseLocalFile(file.absPath, file.relPath)
@@ -224,7 +375,7 @@ export class ZhixuCoreService {
         const fullText = chunks
           .map((c) => (c.originAnchor ? `【${c.originAnchor}】\n${c.content}` : c.content))
           .join('\n\n')
-        const richPreview = await buildDocumentRichPreview(file.absPath)
+        const richPreview = await buildDocumentRichPreview(file.absPath, chunks)
         return {
           file,
           chunks,
@@ -237,64 +388,52 @@ export class ZhixuCoreService {
         const src = this.repos.kb.getSource(String(p.sourceId))
         if (!src) throw new Error('资料源不存在')
         const rawFileIds = Array.isArray(p.rawFileIds) ? (p.rawFileIds as string[]) : []
-        const report = await curateSelectedFiles(this.repos, this.gateway, src, rawFileIds, {
-          useLlm: p.useLlm !== false,
-          onProgress: (current, total, file) =>
-            this.emitEvent(IPC_EVENTS.JOB_PROGRESS, {
-              jobType: 'card_extract',
-              sourceId: src.id,
-              current,
-              total,
-              file
-            })
-        })
+        const report = await this.sourceJobs.run('card_extract', src, job => src.mixed
+          ? this.archive.curate(src, rawFileIds, p.useLlm !== false, job)
+          : curateSelectedFiles(this.repos, this.gateway, src, rawFileIds, { ...job, useLlm: p.useLlm !== false }))
         return { source: this.repos.kb.getSource(src.id)!, report }
       }
+      case IPC_CHANNELS.PPT_OCR_DETECT: return { ...await (await import('./ingestion/parsers/presentation')).detectPptOcrSupport(typeof p.sample === 'string' ? p.sample : ''), platform: process.platform }
+      case IPC_CHANNELS.PPT_OCR_INSTALL: return (await import('./ingestion/parsers/presentation')).installPptOcr()
       case IPC_CHANNELS.SOURCE_CREATE: {
-        const parsed = SourceCreateSchema.parse(p)
-        const src = this.repos.kb.createSource(parsed)
+        const mixed = p.tier === 'mixed'
+        const parsed = SourceCreateSchema.parse(mixed ? {...p,tier:'personal',productId:null,projectId:null} : p)
+        const existing = this.repos.kb.listSources().find(s => (mixed || s.mixed) && path.resolve(s.rootPath) === path.resolve(parsed.rootPath))
+        if (existing) return { source: existing, alreadyMounted: true }
+        const src = this.dbCtx.db.transaction(() => {
+          const created = this.repos.kb.createSource(parsed)
+          if (mixed) this.archive.enable(created, {useAi:p.useAi !== false, pptOcr:p.pptOcr === true,
+            autoCreate:p.autoCreate === true, autoMatch:p.autoMatch !== false, autoExtract:p.autoExtract === true})
+          return this.repos.kb.getSource(created.id)!
+        })()
         this.watcher.watchSource(src)
-        const extractMode =
-          p.extractMode === 'key_only' || p.extractMode === 'all' ? p.extractMode : 'catalog_only'
-        const report = await syncDataSource(this.repos, this.gateway, src, {
-          useLlm: Boolean(p.useLlm),
-          extractMode,
-          onProgress: (current, total, file) =>
-            this.emitEvent(IPC_EVENTS.JOB_PROGRESS, {
-              jobType: 'folder_scan',
-              sourceId: src.id,
-              current,
-              total,
-              file
-            })
-        })
-        return { source: this.repos.kb.getSource(src.id)!, report }
+        if (mixed) return { source:src }
+        // All catalog scans stay zero-token by default (strict local catalog +
+        // rule screening); AI classification runs only on explicit user actions.
+        return this.scanSource(src, { ...p, pptOnly: false, useLlm: false }, requestId)
       }
       case IPC_CHANNELS.SOURCE_SYNC_NOW: {
         const src = this.repos.kb.getSource(String(p.id))
         if (!src) throw new Error('资料源不存在')
-        const extractMode =
-          p.extractMode === 'key_only' || p.extractMode === 'all' ? p.extractMode : 'catalog_only'
-        const report = await syncDataSource(this.repos, this.gateway, src, {
-          useLlm: Boolean(p.useLlm),
-          extractMode,
-          onProgress: (current, total, file) =>
-            this.emitEvent(IPC_EVENTS.JOB_PROGRESS, {
-              jobType: 'folder_scan',
-              sourceId: src.id,
-              current,
-              total,
-              file
-            })
-        })
-        return { source: this.repos.kb.getSource(src.id)!, report }
+        if (src.mixed) throw new Error('请在「整理与提炼」中刷新混合目录')
+        return this.scanSource(src, p)
       }
       case IPC_CHANNELS.SOURCE_REMOVE:
+        if (this.sourceJobs.forSource(String(p.id))) throw new Error('请先取消该目录的任务或等待结束')
+        this.changedDuringJob.delete(String(p.id))
         this.watcher.unwatchSource(String(p.id))
         this.repos.kb.removeSource(String(p.id))
         return { removed: true }
 
       // ==================== Knowledge Base ====================
+      case IPC_CHANNELS.KB_LIBRARY_CHANGE:
+        return this.library.change(p)
+      case IPC_CHANNELS.KB_ORGANIZE:
+        return this.library.organize(p.ids, p.previous)
+      case IPC_CHANNELS.KB_COMPOSE:
+        return this.library.compose(p)
+      case IPC_CHANNELS.KB_APPLY_COMPOSITION:
+        return this.library.confirm(p)
       case IPC_CHANNELS.KB_LIST_CARDS:
         return this.repos.kb.listCards({
           tier: (p.tier as KnowledgeTier | 'all') || 'all',
@@ -318,6 +457,35 @@ export class ZhixuCoreService {
         })
       case IPC_CHANNELS.KB_UPDATE_CARD:
         return this.repos.kb.updateCard(String(p.id), p.patch as Record<string, unknown>)
+      case IPC_CHANNELS.KB_CLASSIFY_DOCS_BATCH: {
+        const ids = Array.isArray(p.ids)
+          ? (p.ids as unknown[]).filter((x): x is string => typeof x === 'string').slice(0, CLASSIFY_BATCH_SIZE)
+          : []
+        if (!ids.length) throw new Error('请选择需要重新分类的文档')
+        const batchIndex = typeof p.batchIndex === 'number' ? p.batchIndex : -1
+        const result = await classifyDocBatch(this.repos, this.gateway, ids, {
+          batchIndex,
+          // Live stage feed for the reclassification dialog: the renderer
+          // matches on batchIndex and renders prepare → model → parse.
+          onStage: (stage, info) =>
+            this.emitEvent(IPC_EVENTS.DOC_CLASSIFY_PROGRESS, { stage, batchIndex, ...info })
+        })
+        return { proposals: result.proposals, providerName: result.providerName }
+      }
+      case IPC_CHANNELS.KB_CLASSIFY_DOCS_APPLY: {
+        const rawItems = Array.isArray(p.items) ? (p.items as Array<Record<string, unknown>>) : []
+        const items = rawItems
+          .filter((x) => x && typeof x.id === 'string' && typeof x.category === 'string' &&
+            (x.method === 'ai' || x.method === 'manual') && (DOC_CATEGORIES as readonly string[]).includes(x.category as string))
+          .map((x) => ({ id: x.id as string, category: x.category as string, method: x.method as 'ai' | 'manual' }))
+        if (!items.length) throw new Error('没有需要应用的分类结果')
+        const updated = this.repos.kb.applyDocCategories(items)
+        this.repos.settings.logAudit('kb:classify', 'raw_file', null, {
+          updated,
+          manual: items.filter((i) => i.method === 'manual').length
+        })
+        return { updated }
+      }
       case IPC_CHANNELS.KB_CONFIRM_CARD: {
         const cardId = String(p.id)
         const existing = this.repos.kb.getCard(cardId)
@@ -350,8 +518,9 @@ export class ZhixuCoreService {
       case IPC_CHANNELS.KB_CARD_TO_TODO: {
         const card = this.repos.kb.getCard(String(p.id))
         if (!card) throw new Error('知识卡片不存在')
+        const project = typeof p.projectId === 'string' ? this.repos.projects.getProject(p.projectId) : null
         return this.repos.plan.createTodo({
-          projectId: card.projectId,
+          projectId: project && isWorkspaceCard(project, card) ? project.id : card.projectId,
           title: `确认知识项：${card.title}`,
           dueDate:
             typeof p.dueDate === 'string' && p.dueDate
@@ -411,12 +580,13 @@ export class ZhixuCoreService {
           typeof p.dueDate === 'string' && p.dueDate
             ? p.dueDate
             : new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10)
+        const project = typeof p.projectId === 'string' ? this.repos.projects.getProject(p.projectId) : null
         let created = 0
         for (const id of ids) {
           const card = this.repos.kb.getCard(String(id))
           if (!card) continue
           this.repos.plan.createTodo({
-            projectId: card.projectId,
+            projectId: project && isWorkspaceCard(project, card) ? project.id : card.projectId,
             title: `确认知识项：${card.title}`,
             dueDate,
             sourceType: 'qa',
@@ -448,14 +618,12 @@ export class ZhixuCoreService {
           )
         }
       case IPC_CHANNELS.KB_LIST_CONFLICTS:
-        return this.repos.kb.listConflicts('open')
+        return this.repos.kb.listConflicts(p.status === 'resolved' ? 'resolved' : 'open')
+      case IPC_CHANNELS.KB_PREVIEW_CONFLICT_MERGE:
+        return previewConflictMerge(this.repos, this.gateway, String(p.id))
       case IPC_CHANNELS.KB_RESOLVE_CONFLICT: {
-        const mode = p.mode as 'replace' | 'coexist' | 'todo'
-        const cf = this.repos.kb.resolveConflict(
-          String(p.id),
-          mode,
-          typeof p.note === 'string' ? p.note : ''
-        )
+        const { id, mode, note, draft } = ConflictResolutionSchema.parse(p)
+        const cf = this.repos.kb.resolveConflict(id, mode, note, draft)
         if (mode === 'todo') {
           this.repos.plan.createTodo({
             projectId: cf.projectId,
@@ -468,15 +636,19 @@ export class ZhixuCoreService {
         }
         return cf
       }
+      case IPC_CHANNELS.KB_EXTRACT_PERSONAL:
+        return extractPersonalKnowledge(this.repos, this.gateway, p.cardIds, p.providerId)
+      case IPC_CHANNELS.KB_CONFIRM_PERSONAL:
+        return this.dbCtx.db.transaction(() => confirmPersonalKnowledge(this.repos, p.drafts))()
       case IPC_CHANNELS.KB_PREVIEW_PROMOTE:
         return buildPromotePreview(this.repos, String(p.cardId))
       case IPC_CHANNELS.KB_CONFIRM_PROMOTE:
-        return confirmPromoteCard(this.repos, {
+        return this.dbCtx.db.transaction(() => confirmPromoteCard(this.repos, {
           sourceCardId: String(p.sourceCardId),
           title: String(p.title),
           content: String(p.content),
           cardType: p.cardType as KnowledgeCardType | undefined
-        })
+        }))()
       case IPC_CHANNELS.KB_GET_PERSONAL_PROFILE:
         return this.repos.kb.getPersonalProfile()
 
@@ -760,6 +932,31 @@ export class ZhixuCoreService {
       case IPC_CHANNELS.PLAN_DELETE_TASK:
         this.repos.plan.deleteTask(String(p.id))
         return { deleted: true }
+      case IPC_CHANNELS.PLAN_EXTRACT_PREVIEW:
+        return previewPlanExtraction(this.repos, this.gateway, String(p.rawFileId || ''))
+      case IPC_CHANNELS.PLAN_IMPORT_TASKS: {
+        const projectId = String(p.projectId || '')
+        if (!projectId) throw new Error('请选择归属项目')
+        const drafts = Array.isArray(p.tasks) ? (p.tasks as Record<string, unknown>[]) : []
+        if (!drafts.length) throw new Error('没有需要导入的计划任务')
+        let created = 0
+        let skipped = 0
+        for (const draft of drafts) {
+          const parsed = PlanTaskUpsertSchema.safeParse({ ...draft, projectId })
+          if (!parsed.success) {
+            skipped++
+            continue
+          }
+          this.repos.plan.upsertTask(parsed.data)
+          created++
+        }
+        this.repos.settings.logAudit('plan:import', 'plan_task', null, {
+          created,
+          skipped,
+          source: String(p.sourceRelPath || '')
+        })
+        return { created, skipped }
+      }
       case IPC_CHANNELS.PLAN_GENERATE_WEEKLY_REPORT:
         return {
           markdown: generateWeeklyReportMarkdown(
@@ -808,21 +1005,38 @@ export class ZhixuCoreService {
 
       // ==================== Models & Settings ====================
       case IPC_CHANNELS.MODEL_LIST_PROVIDERS:
-        return this.repos.settings.listProviders()
+        return this.listModelProviders()
       case IPC_CHANNELS.MODEL_UPSERT_PROVIDER: {
         const parsed = ProviderUpsertSchema.parse(p)
-        const encrypted =
-          parsed.apiKey && parsed.apiKey.trim()
-            ? await this.encryptSecret(parsed.apiKey.trim())
-            : undefined
+        const { type, id } = parsed
+        const name = parsed.name.trim()
+        if (!name) throw new Error('请填写模型显示名称')
+        const previous = id ? this.repos.settings.getProvider(id) : undefined
+        if (id && !previous) throw new Error('模型配置已不存在，请刷新后重试')
+        let config = parsed.config
+        let encrypted: string | undefined
+        if (isCloudProtocol(type)) {
+          const endpoint = baseUrl(config.endpoint)
+          const model = typeof config.model === 'string' ? config.model.trim() : ''
+          const issue = cloudConfigIssue(endpoint, model)
+          if (issue) throw new Error(issue)
+          // Never serialize the form or the API key as provider configuration.
+          config = { endpoint, model, timeoutMs: previous?.config.timeoutMs ?? 120000,
+            maxConcurrency: previous?.config.maxConcurrency ?? 4 }
+          const key = parsed.apiKey?.trim()
+          if (key) {
+            encrypted = await this.encryptSecret(key)
+            if (!encrypted) throw new Error('系统密钥存储不可用，未保存模型。请解锁系统密钥链后重试。')
+          } else if (!canReuseKey(previous, type, endpoint)) {
+            throw new Error(previous?.hasApiKey ? '协议或地址已变更，请重新填写 API Key' : '请填写 API Key')
+          }
+        } else if (previous && isCloudProtocol(previous.type)) {
+          throw new Error('请单独添加本地模型')
+        }
         return this.repos.settings.upsertProvider({
-          id: parsed.id,
-          name: parsed.name,
-          type: parsed.type,
-          config: parsed.config,
-          apiKeyEncrypted: encrypted,
-          isDefault: parsed.isDefault,
-          maskEnabled: parsed.maskEnabled
+          id, name, type, config, apiKeyEncrypted: encrypted, isDefault: parsed.isDefault,
+          maskEnabled: parsed.maskEnabled ?? previous?.maskEnabled ?? isCloudProtocol(type),
+          status: isCloudProtocol(type) ? 'configured' : undefined
         })
       }
       case IPC_CHANNELS.MODEL_DELETE_PROVIDER:
@@ -995,7 +1209,7 @@ export class ZhixuCoreService {
           title,
           mode: 'doc',
           status: 'draft',
-          modelUsed: defProv?.name || '本地 CCR',
+          modelUsed: defProv?.name || '本地 Claude Code CLI',
           inputs: { env: '测试/生产排查', severity: 'P1 严重' },
           content: {
             sections: [

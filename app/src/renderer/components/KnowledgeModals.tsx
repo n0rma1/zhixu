@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   BookOpen,
   Bot,
@@ -14,26 +14,35 @@ import {
   Minimize2,
   RefreshCw,
   Sparkles,
+  Unlink,
   X
 } from 'lucide-react'
 import { IPC_CHANNELS } from '@shared/ipc/channels'
+import { unbindConfirmTitle } from '@shared/source-actions'
+import { TIER_LABELS } from '@shared/constants/playbooks'
 import type {
   CatalogedFile,
   DocumentPreviewPayload,
   FileDocRole,
+  ExtractionReport,
   KnowledgeCardType,
   Template
 } from '@shared/types/domain'
+import { CancelJobButton } from './CancelJobButton'
+import { jobPercent, isActive, useRunningJob, useSourceJobs } from '../stores/sourceJobs'
 import { useAppStore } from '../stores/appStore'
+import { useArchive } from '../stores/archive'
 import { DocumentViewer } from './DocumentViewer'
+import { DocRoleConfirmModal, DocRoleInlineActions, useDocRoleMutator } from './DocRoleActions'
 
 export const KnowledgeModals: React.FC = () => {
   const { modal } = useAppStore()
   if (modal.type === 'curateSource') return <CurateSourceModal sourceId={modal.sourceId} />
+  if (modal.type === 'unbindToMixed') return <UnbindToMixedModal sourceId={modal.sourceId} />
   if (modal.type === 'confirmCard') return <ConfirmCardModal cardId={modal.cardId} />
   if (modal.type === 'batchConfirmCards') return <BatchConfirmCardsModal cardIds={modal.cardIds} />
   if (modal.type === 'editCard') return <EditCardModal cardId={modal.cardId} />
-  if (modal.type === 'docViewer') return <DocViewerModal rawFileId={modal.rawFileId} />
+  if (modal.type === 'docViewer') return <DocViewerModal rawFileId={modal.rawFileId} anchor={modal.anchor} />
   return null
 }
 
@@ -47,8 +56,8 @@ const roleBadge = (role: FileDocRole) =>
 const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
   const {
     sources,
-    activeJob,
-    toggleJobPanel,
+    openProject,
+    modal,
     closeModal,
     setPage,
     setKbTab,
@@ -57,20 +66,19 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
     toast
   } = useAppStore()
   const source = sources.find((s) => s.id === sourceId)
-  const runningHere =
-    activeJob && activeJob.sourceId === sourceId && activeJob.status === 'running'
-      ? activeJob
-      : null
+  const runningHere = useRunningJob(sourceId)
+  const showPanel = useSourceJobs(s => s.showPanel)
 
   const [files, setFiles] = useState<CatalogedFile[]>([])
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [resyncing, setResyncing] = useState(false)
-  const [roleFilter, setRoleFilter] = useState<'all' | FileDocRole>('key')
+  const [roleFilter, setRoleFilter] = useState<'all' | 'project' | FileDocRole>('key')
   const [search, setSearch] = useState('')
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [useLlm, setUseLlm] = useState(true)
   const [curating, setCurating] = useState(false)
+  const [presyncing, setPresyncing] = useState(false)
 
   const loadFiles = async () => {
     setLoading(true)
@@ -87,13 +95,14 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
       }
       const items = res.data || []
       setFiles(items)
-      // Pre-select ONLY uncurated 'key' documents (capped at 25 initially for crisp curation)
-      const initialKey = items.filter((f) => f.docRole === 'key' && !f.curated).slice(0, 25)
+      // Pre-select ONLY uncurated 'key' documents (capped at 25 initially for crisp curation).
+      // Manually dismissed (noise-locked) rows never enter this default selection.
+      const initialKey = items.filter((f) => !f.projectReference && f.docRole === 'key' && !f.curated && f.parseStatus === 'parsed').slice(0, 25)
       if (initialKey.length > 0) {
         setSelectedIds(new Set(initialKey.map((f) => f.id)))
         setRoleFilter('key')
       } else {
-        const keyAll = items.filter((f) => f.docRole === 'key')
+        const keyAll = items.filter((f) => !f.projectReference && f.docRole === 'key')
         setSelectedIds(new Set(keyAll.slice(0, 20).map((f) => f.id)))
         setRoleFilter(keyAll.length > 0 ? 'key' : 'reference')
       }
@@ -106,18 +115,44 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
   }
 
   useEffect(() => {
-    loadFiles()
+    void loadFiles()
+    // Include jobs started elsewhere or restored after reloading the window
+    // (silent 0-token scans included — they never appear in the visible queue).
+    return useSourceJobs.subscribe(({ jobs, silent }, previous) => {
+      const ended = [...jobs, ...silent].find(j =>
+        j.sourceId === sourceId && ['cancelled', 'failed', 'done'].includes(j.status))
+      if (ended && ![...previous.jobs, ...previous.silent].includes(ended)) void loadFiles()
+    })
+  }, [sourceId])
+
+  // 打开弹窗时先静默做一次 0 Token 本地增量编目（强制 useLlm:false，绝不静默调用大模型）。
+  // 静默扫描不进任务队列，结束后在这里直接刷新文件清单（不再依赖队列订阅）。
+  useEffect(() => {
+    const jobs = useSourceJobs.getState()
+    if ([...jobs.jobs, ...jobs.silent].some(j => j.sourceId === sourceId && isActive(j))) return
+    let cancelled = false
+    setPresyncing(true)
+    window.zhixu
+      .invoke(IPC_CHANNELS.SOURCE_SYNC_NOW, { id: sourceId, extractMode: 'catalog_only', useLlm: false })
+      .catch(() => {})
+      .finally(() => {
+        if (cancelled) return
+        setPresyncing(false)
+        void loadFiles()
+      })
+    return () => {
+      cancelled = true
+    }
   }, [sourceId])
 
   const triggerResync = async () => {
     setResyncing(true)
     const res = await invoke<{
       report: { totalScanned: number; keyFilesCount: number; noiseFilesCount: number }
-    }>(IPC_CHANNELS.SOURCE_SYNC_NOW, { id: sourceId, extractMode: 'catalog_only' })
+    }>(IPC_CHANNELS.SOURCE_SYNC_NOW, { id: sourceId, extractMode: 'catalog_only', useLlm: false })
     setResyncing(false)
     if (res) {
       await bootstrap()
-      await loadFiles()
       toast(
         `编目已刷新：共 ${res.report.totalScanned} 份，识别 ${res.report.keyFilesCount} 份核心文档`
       )
@@ -129,17 +164,18 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
     let reference = 0
     let noise = 0
     for (const f of files) {
+      if (f.projectReference) continue
       if (f.docRole === 'key') key++
       else if (f.docRole === 'noise') noise++
       else reference++
     }
-    return { total: files.length, key, reference, noise }
+    return { total: files.length, key, reference, noise, projects: files.length - key - reference - noise }
   }, [files])
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
     return files.filter((f) => {
-      if (roleFilter !== 'all' && f.docRole !== roleFilter) return false
+      if (roleFilter !== 'all' && (f.projectReference ? 'project' : f.docRole) !== roleFilter) return false
       if (q && !(f.relPath + f.docReason).toLowerCase().includes(q)) return false
       return true
     })
@@ -154,16 +190,18 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
     })
   }
 
+  const selectable = filtered.filter(f => !f.projectReference && f.parseStatus === 'parsed')
   const selectFiltered = () => {
     setSelectedIds((prev) => {
       const next = new Set(prev)
-      filtered.forEach((f) => next.add(f.id))
+      selectable.forEach((f) => next.add(f.id))
       return next
     })
   }
 
+  const presentations = files.filter(f => /\.pptx?$/i.test(f.relPath) && !f.projectReference)
   const selectKeyUncurated = () => {
-    setSelectedIds(new Set(files.filter((f) => f.docRole === 'key' && !f.curated).map((f) => f.id)))
+    setSelectedIds(new Set(files.filter((f) => !f.projectReference && f.docRole === 'key' && !f.curated && f.parseStatus === 'parsed').map((f) => f.id)))
   }
 
   const runCuration = async () => {
@@ -171,14 +209,7 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
     if (ids.length === 0) return toast('请至少勾选 1 份关键文档进行提炼整理')
     setCurating(true)
     const res = await invoke<{
-      report: {
-        processedFiles: number
-        createdCards: number
-        detectedConflicts: number
-        usedLlmFiles: number
-        providerName?: string
-        lastLlmError?: string
-      }
+      report: ExtractionReport
     }>(IPC_CHANNELS.SOURCE_CURATE_FILES, {
       sourceId,
       rawFileIds: ids,
@@ -187,21 +218,12 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
     setCurating(false)
     if (res) {
       await bootstrap()
+      if (useAppStore.getState().modal !== modal) return
       closeModal()
       setKbTab(res.report.detectedConflicts > 0 ? 'review' : 'cards')
       setPage('kb')
-      const eng = res.report.providerName ? `（${res.report.providerName}）` : ''
-      const conflictNote =
-        res.report.detectedConflicts > 0
-          ? `；发现 ${res.report.detectedConflicts} 处口径冲突待你裁决`
-          : '，已全部自动归纳入库'
-      const errNote =
-        res.report.usedLlmFiles === 0 && res.report.lastLlmError
-          ? `；模型回退原因：${res.report.lastLlmError.slice(0, 60)}`
-          : ''
-      toast(
-        `知识归纳完成${eng}：处理 ${res.report.processedFiles} 份文档 → ${res.report.createdCards} 张卡片（大模型归纳 ${res.report.usedLlmFiles} 份${conflictNote}${errNote}）`
-      )
+      useAppStore.setState({ extractionReport: res.report })
+      if (res.report.lastLlmError) toast('部分文档已回退到本地摘要 · ' + res.report.lastLlmError.slice(0, 60))
     }
   }
 
@@ -209,7 +231,7 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
     <div className="modal-backdrop" onClick={closeModal}>
       <div className="modal-box xl" onClick={(e) => e.stopPropagation()}>
         <div className="m-head">
-          <h2>知识整理与提炼工作流 · {source?.name || '本地目录'}</h2>
+          <h2>整理与提炼 · {source?.name || '本地目录'}</h2>
           <button className="btn ghost sm" onClick={closeModal}>
             <X size={16} />
           </button>
@@ -220,45 +242,26 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
             <div className="notice amber stack gap6">
               <div className="between wrap">
                 <strong>
-                  {runningHere.jobType === 'card_extract' ? 'AI 知识整理提炼中' : '目录分级编目中'}：
-                  {runningHere.current} / {runningHere.total} 份（
-                  {runningHere.total > 0
-                    ? Math.round((runningHere.current / runningHere.total) * 100)
-                    : 0}
-                  %）
+                  {runningHere.jobType === 'card_extract' ? 'AI 知识整理提炼中' : '目录分级编目中'}
+                  {runningHere.total > 0 && ` · 第 ${runningHere.current} / ${runningHere.total} 份`}
                 </strong>
-                <button
-                  type="button"
-                  className="btn ghost xs"
-                  onClick={() => {
-                    closeModal()
-                    toggleJobPanel(true)
-                  }}
-                >
-                  最小化到右下角进度面板
-                </button>
+                <button type="button" className="btn ghost xs" onClick={() => {
+                  closeModal()
+                  showPanel(runningHere.jobId)
+                }}>收起并查看后台日志</button>
               </div>
-              <div className="progress">
-                <i
-                  style={{
-                    width: `${
-                      runningHere.total > 0
-                        ? Math.round((runningHere.current / runningHere.total) * 100)
-                        : 0
-                    }%`
-                  }}
-                />
-              </div>
-              <div className="mono subtle ellipsis">当前处理：{runningHere.file}</div>
+              <div className="progress"><i style={{ width: jobPercent(runningHere) + '%' }} /></div>
+              <div className="mono subtle ellipsis">当前处理　{runningHere.file}</div>
             </div>
           )}
 
           <div className="notice blue">
-            <strong>自动归纳 · 冲突才需人工决策：</strong>
+            <strong>提炼前检查来源，入库前比对内容。</strong>
             目录已编目共 <strong>{counts.total}</strong> 份文件，识别出{' '}
             <strong>{counts.key} 份核心关键文档</strong>，并默认过滤{' '}
             <strong>{counts.noise} 份原始数据表 / 录屏链接 / 备份等低价值文件</strong>
-            。选中的文档将由模型工作流自动归纳并<strong>直接入库</strong>（无需逐条人工复核），仅当与已有知识存在冲突时才推送至「知识冲突裁决」。
+            。同一空间内，相同文件复用提炼结果，正文与适用条件相同的知识只关联来源。规则冲突提交裁决。
+            {counts.projects > 0 && <div><strong>项目引用 {counts.projects} 份</strong> · 实施资料仅供查阅，全选也不会提取为产品知识。</div>}
           </div>
 
           <div className="between wrap gap8">
@@ -272,6 +275,9 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
               <button className={roleFilter === 'noise' ? 'on' : ''} onClick={() => setRoleFilter('noise')}>
                 已过滤低价值 ({counts.noise})
               </button>
+              {counts.projects > 0 && <button className={roleFilter === 'project' ? 'on' : ''} onClick={() => setRoleFilter('project')}>
+                项目引用 ({counts.projects})
+              </button>}
               <button className={roleFilter === 'all' ? 'on' : ''} onClick={() => setRoleFilter('all')}>
                 全部 ({counts.total})
               </button>
@@ -287,11 +293,16 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
 
           <div className="between wrap gap8">
             <div className="row wrap gap6">
+              {!!presentations.length && <button className="btn soft xs" onClick={() => {
+                setSearch('.ppt')
+                setRoleFilter('all')
+                setSelectedIds(new Set(presentations.filter(f => !f.curated && f.docRole === 'key' && f.parseStatus === 'parsed').map(f => f.id)))
+              }}>查看 PPT（{presentations.length}）并选中未整理关键稿</button>}
               <button className="btn soft xs" onClick={selectKeyUncurated}>
                 <Filter size={11} /> 仅选未整理的关键文档
               </button>
-              <button className="btn ghost xs" onClick={selectFiltered}>
-                全选当前列表 ({filtered.length})
+              <button className="btn ghost xs" onClick={selectFiltered} disabled={!selectable.length}>
+                全选当前列表 ({selectable.length})
               </button>
               <button className="btn ghost xs" onClick={() => setSelectedIds(new Set())}>
                 清空勾选
@@ -329,7 +340,7 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
                 <span className="subtle">
                   当前目录尚未完成新版分级编目（0 份记录），点击右侧按钮刷新编目即可加载文件清单。
                 </span>
-                <button className="btn solid sm" disabled={resyncing} onClick={triggerResync}>
+                <button className="btn solid sm" disabled={resyncing || curating || !!runningHere} onClick={triggerResync}>
                   <RefreshCw size={13} /> {resyncing ? '正在刷新编目…' : '立即刷新目录编目'}
                 </button>
               </div>
@@ -337,17 +348,30 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
               <div className="card-pad subtle">当前分类下暂无文件，请切换上方分类标签查看。</div>
             ) : (
               filtered.map((f) => {
+                if (f.projectReference) {
+                  const { name, projectId } = f.projectReference
+                  return <div className="lrow" key={f.id}>
+                    <FileText size={14}/>
+                    <div className="col flex1 gap4" style={{ minWidth: 0 }}>
+                      <strong className="ellipsis" title={f.relPath}>{f.relPath}</strong>
+                      <span className="subtle">项目引用 · {name} · 不提取到产品层</span>
+                    </div>
+                    {projectId && <button className="btn soft xs" onClick={() => { closeModal(); openProject(projectId) }}>进入项目</button>}
+                    <button className="btn ghost xs" onClick={() => invoke(IPC_CHANNELS.APP_OPEN_EXTERNAL_PATH, { filePath: f.absPath })}>定位原件</button>
+                  </div>
+                }
                 const badge = roleBadge(f.docRole)
                 const checked = selectedIds.has(f.id)
                 return (
                   <div
                     key={f.id}
                     className="lrow"
-                    style={{ cursor: 'pointer', background: checked ? 'var(--brand-soft)' : undefined }}
-                    onClick={() => toggleOne(f.id)}
+                    style={{ cursor: f.parseStatus === 'parsed' ? 'pointer' : 'default', background: checked ? 'var(--brand-soft)' : undefined }}
+                    onClick={() => f.parseStatus === 'parsed' && toggleOne(f.id)}
                   >
                     <input
                       type="checkbox"
+                      disabled={f.parseStatus !== 'parsed'}
                       checked={checked}
                       onChange={() => {}}
                       onClick={(e) => {
@@ -362,6 +386,7 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
                           {f.relPath}
                         </strong>
                         <span className={`pill ${badge.cls}`}>{badge.label}</span>
+                        {f.docRoleLocked && <span className="pill cyan">人工锁定</span>}
                         <span className="subtle">价值分 {f.importanceScore}</span>
                         {f.curated && <span className="pill green">已整理 ({f.cardCount}卡)</span>}
                       </div>
@@ -376,26 +401,68 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
 
         <div className="m-foot">
           <span className="subtle" style={{ marginRight: 'auto' }}>
+            {presyncing && <span>正在同步最新文件… · </span>}
             已勾选 <strong>{selectedIds.size}</strong> 份文档进行提炼整理
           </span>
-          <button
-            className="btn"
-            onClick={() => {
-              closeModal()
-              if (curating || runningHere) toggleJobPanel(true)
-            }}
-          >
-            {curating || runningHere ? '后台继续运行' : '稍后整理'}
+          <button className="btn" onClick={closeModal}>
+            {curating || resyncing || runningHere ? '后台继续运行' : '稍后整理'}
           </button>
-          <button
-            className="btn solid"
-            disabled={curating || Boolean(runningHere) || selectedIds.size === 0}
-            onClick={runCuration}
-          >
-            <Sparkles size={14} />{' '}
-            {curating || runningHere
-              ? '正在后台处理中…'
-              : `开始 AI 整理提炼 (${selectedIds.size} 份)`}
+          {runningHere ? <CancelJobButton job={runningHere} /> :
+            <button className="btn solid" disabled={resyncing || curating || selectedIds.size === 0}
+              onClick={runCuration}>
+              <Sparkles size={14} /> {curating ? '正在提炼…' : `开始 AI 整理提炼 (${selectedIds.size} 份)`}
+            </button>}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** 「解绑原空间并更新为混合目录」应用内确认弹窗（替代原生 confirm，兼容浅色 / 暗色主题）。 */
+const UnbindToMixedModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
+  const { sources, closeModal, toast } = useAppStore()
+  const source = sources.find((s) => s.id === sourceId)
+  const [confirming, setConfirming] = useState(false)
+
+  if (!source) return null
+
+  const confirm = () => {
+    setConfirming(true)
+    toast('已解绑原空间，正在切换为混合目录的「整理与提炼」视图…')
+    useArchive.getState().open(sourceId, { action: 'enable', useAi: false })
+  }
+
+  return (
+    <div className="modal-backdrop" onClick={closeModal}>
+      <div className="modal-box" onClick={(e) => e.stopPropagation()}>
+        <div className="m-head">
+          <h2>{unbindConfirmTitle(source.tier)}</h2>
+          <button className="btn ghost sm" onClick={closeModal}>
+            <X size={16} />
+          </button>
+        </div>
+        <div className="m-body stack">
+          <div className="notice amber">
+            即将把目录 <strong>{source.name}</strong> 从「{TIER_LABELS[source.tier]}」单一空间绑定切换为混合目录：
+          </div>
+          <ul className="stack gap8" style={{ margin: 0, paddingLeft: 18, fontSize: 13, lineHeight: 1.7 }}>
+            <li>
+              不会移动或修改磁盘上的任何原文件；已有知识卡片保持原有空间归属不变，历史交付物引用快照保持完好。
+            </li>
+            <li>
+              转换后目录入口变为「整理与提炼」：新文件将按目录分组给出归属或舍弃建议，确认归属后即可提炼知识卡片（首次分析仅用本机规则，可在设置中启用模型）。
+            </li>
+            <li>
+              当前版本暂不支持一键切回单一空间绑定；如需恢复，可在「⋯」更多菜单中移除挂载后重新按原空间类型挂载目录。
+            </li>
+          </ul>
+        </div>
+        <div className="m-foot">
+          <button className="btn" onClick={closeModal}>
+            取消
+          </button>
+          <button className="btn solid" disabled={confirming} onClick={confirm}>
+            <Unlink size={14} /> {confirming ? '正在切换…' : '确认解绑并进入「整理与提炼」'}
           </button>
         </div>
       </div>
@@ -694,7 +761,7 @@ const EditCardModal: React.FC<{ cardId: string }> = ({ cardId }) => {
 }
 
 
-const DocViewerModal: React.FC<{ rawFileId: string }> = ({ rawFileId }) => {
+const DocViewerModal: React.FC<{ rawFileId: string; anchor?: string }> = ({ rawFileId, anchor }) => {
   const {
     closeModal,
     setModal,
@@ -717,7 +784,7 @@ const DocViewerModal: React.FC<{ rawFileId: string }> = ({ rawFileId }) => {
   const [extractingTpl, setExtractingTpl] = useState(false)
   const [curatingDoc, setCuratingDoc] = useState(false)
 
-  useEffect(() => {
+  const loadPayload = useCallback(() => {
     setLoading(true)
     invoke<DocumentPreviewPayload>(IPC_CHANNELS.SOURCE_GET_FILE_CONTENT, { rawFileId }).then(
       (res) => {
@@ -730,9 +797,17 @@ const DocViewerModal: React.FC<{ rawFileId: string }> = ({ rawFileId }) => {
         setLoading(false)
       }
     )
-  }, [rawFileId])
+  }, [rawFileId, invoke])
+
+  useEffect(() => {
+    loadPayload()
+  }, [loadPayload])
+
+  // Manual role corrections from the reader: refresh the loaded document afterwards.
+  const mutator = useDocRoleMutator(() => loadPayload())
 
   const file = payload?.file
+  const docJob = useRunningJob(file?.sourceId)
   const fileName = file ? file.relPath.split('/').pop() || file.relPath : '关键文档'
 
   const visibleChunks = useMemo(() => {
@@ -777,8 +852,9 @@ const DocViewerModal: React.FC<{ rawFileId: string }> = ({ rawFileId }) => {
 
   const curateThisDoc = async () => {
     if (!file) return
+    const docModal = useAppStore.getState().modal
     setCuratingDoc(true)
-    const res = await invoke<{ report: { createdCards: number; usedLlmFiles: number } }>(
+    const res = await invoke<{ report: ExtractionReport }>(
       IPC_CHANNELS.SOURCE_CURATE_FILES,
       {
         sourceId: file.sourceId,
@@ -789,16 +865,19 @@ const DocViewerModal: React.FC<{ rawFileId: string }> = ({ rawFileId }) => {
     setCuratingDoc(false)
     if (res) {
       await bootstrap()
+      if (useAppStore.getState().modal !== docModal) return
       closeModal()
       setPage('kb')
-      setKbTab('cards')
-      toast(`已自动归纳《${fileName}》→ 产出 ${res.report.createdCards} 张知识卡片并直接入库`)
+      setKbTab(res.report.detectedConflicts ? 'review' : 'cards')
+      useAppStore.setState({ extractionReport: res.report })
     }
   }
 
   const hasRichPreview = Boolean(payload?.richPreview && payload.richPreview.kind !== 'fallback')
+  const noiseLocked = Boolean(file && file.docRole === 'noise' && file.docRoleLocked)
 
   return (
+    <>
     <div className="modal-backdrop" onClick={closeModal}>
       <div
         className={`modal-box ${expanded ? 'doc-expanded' : 'xl'}`}
@@ -808,11 +887,25 @@ const DocViewerModal: React.FC<{ rawFileId: string }> = ({ rawFileId }) => {
           <div className="row wrap gap8">
             <BookOpen size={17} style={{ color: 'var(--brand-text)' }} />
             <span className="pill blue">{file?.docCategory || '关键文档'}</span>
+            {file && file.docRole !== 'key' && file.docRoleLocked && (
+              <span className={`pill ${file.docRole === 'noise' ? 'amber' : ''}`}>
+                {file.docRole === 'noise' ? '已舍弃' : '非关键'} · 人工锁定
+              </span>
+            )}
+            {file?.docRole === 'key' && file.docRoleLocked && <span className="pill cyan">人工锁定</span>}
             <h2 className="ellipsis" style={{ maxWidth: 540 }}>
               {fileName}
             </h2>
           </div>
           <div className="row gap6">
+            {payload && file && !file.projectReference && (
+              <DocRoleInlineActions
+                docRole={file.docRole}
+                docRoleLocked={file.docRoleLocked}
+                busy={mutator.busy}
+                onMutate={(role) => mutator.mutate([file], role)}
+              />
+            )}
             {payload && file && (
               <>
                 <div className="seg" style={{ height: 28 }}>
@@ -868,7 +961,7 @@ const DocViewerModal: React.FC<{ rawFileId: string }> = ({ rawFileId }) => {
           {loading ? (
             <div className="notice">正在加载文档原件并初始化渲染引擎…</div>
           ) : !payload || !file ? (
-            <div className="notice red">无法加载文档内容，原文件可能已被移动或删除。</div>
+            <div className="notice red">无法加载文档内容。请检查原件是否已变动，混合目录请重新扫描并确认文件归属。</div>
           ) : viewMode === 'rich' && payload.richPreview ? (
             <>
               <div className="row between wrap gap6" style={{ fontSize: 11.5, color: 'var(--text-3)' }}>
@@ -879,7 +972,11 @@ const DocViewerModal: React.FC<{ rawFileId: string }> = ({ rawFileId }) => {
                   {file.docReason ? ` · ${file.docReason}` : ''}
                 </span>
               </div>
-              <DocumentViewer preview={payload.richPreview} />
+              <DocumentViewer
+                preview={payload.richPreview}
+                page={Number(anchor?.match(/(?:^|\s)(?:P|第)\s*(\d+)/i)?.[1]) || 1}
+                basePath={file.absPath}
+              />
             </>
           ) : (
             <>
@@ -969,13 +1066,14 @@ const DocViewerModal: React.FC<{ rawFileId: string }> = ({ rawFileId }) => {
             >
               <LayoutTemplate size={13} /> {extractingTpl ? '解析模板中…' : '提取为六要素模板'}
             </button>
-            <button
+            {docJob ? <CancelJobButton job={docJob} /> : <button
               className="btn sm"
-              disabled={!payload || curatingDoc}
+              disabled={!payload || !!file?.projectReference || curatingDoc || noiseLocked}
+              title={noiseLocked ? '已舍弃的文档需先恢复为关键文档，再进行提炼' : undefined}
               onClick={curateThisDoc}
             >
-              <Sparkles size={13} /> {curatingDoc ? '精炼中…' : '精炼为知识卡片'}
-            </button>
+              <Sparkles size={13} /> {file?.projectReference ? '项目引用 · 不提炼' : noiseLocked ? '已舍弃 · 不可提炼' : curatingDoc ? '精炼中…' : '精炼为知识卡片'}
+            </button>}
           </div>
           <div className="row gap8">
             <button className="btn" onClick={closeModal}>
@@ -988,5 +1086,13 @@ const DocViewerModal: React.FC<{ rawFileId: string }> = ({ rawFileId }) => {
         </div>
       </div>
     </div>
+    {mutator.confirmDocs && (
+      <DocRoleConfirmModal
+        docs={mutator.confirmDocs}
+        onCancel={mutator.cancelConfirm}
+        onConfirm={mutator.acceptConfirm}
+      />
+    )}
+    </>
   )
 }

@@ -1,5 +1,6 @@
 import type { MessagePortMain } from 'electron'
 import { ZhixuCoreService } from './core-service'
+import { SourceJobCancelled } from './ingestion/source-jobs'
 
 interface WorkerRpcRequest {
   type: 'rpc'
@@ -28,7 +29,7 @@ let secretSeq = 0
 function requestMainSecret(op: 'encrypt' | 'decrypt', value: string): Promise<string | null> {
   return new Promise((resolve) => {
     if (!mainPort) {
-      resolve(op === 'encrypt' ? Buffer.from(value, 'utf8').toString('base64') : null)
+      resolve(null)
       return
     }
     const secretReqId = `sec_${++secretSeq}`
@@ -51,7 +52,7 @@ process.parentPort.on('message', (event) => {
       async (enc) => requestMainSecret('decrypt', enc),
       data.appVersion
     )
-    service.startWatchers()
+    service.startBackgroundSync()
 
     mainPort.on('message', async (msgEvt) => {
       const msg = msgEvt.data as WorkerRpcRequest | SecretReplyMessage
@@ -74,7 +75,7 @@ process.parentPort.on('message', (event) => {
             type: 'rpc-reply',
             reqId: msg.reqId,
             ok: false,
-            code: 'INTERNAL_ERROR',
+            code: err instanceof SourceJobCancelled ? err.code : 'INTERNAL_ERROR',
             message
           })
         }

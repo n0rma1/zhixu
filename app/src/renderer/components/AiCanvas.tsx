@@ -163,7 +163,7 @@ export const AiCanvas: React.FC = () => {
                   (c) =>
                     c.status === 'active' &&
                     (c.tier === 'personal' ||
-                      (c.tier === 'product' && (!proj?.productId || c.productId === proj.productId)) ||
+                      (!c.projectReference && c.tier === 'product' && (!proj?.productId || c.productId === proj.productId)) ||
                       (c.tier === 'project' && c.projectId === outlineProjId))
                 )
                 .slice(0, 12)

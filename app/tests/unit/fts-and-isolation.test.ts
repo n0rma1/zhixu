@@ -21,7 +21,8 @@ describe('CJK FTS5 + Strict 3-Tier Knowledge Isolation & Desensitized Promotion'
     expect(repos.kb.listCards({ status: 'active' })).toHaveLength(0)
     expect(repos.deliverables.listDeliverables()).toHaveLength(0)
     expect(repos.templates.listTemplates().length).toBe(16)
-    expect(repos.settings.listProviders().length).toBeGreaterThanOrEqual(4)
+    expect(repos.settings.listProviders().map(p => p.type).sort()).toEqual(['ccr', 'codex', 'ollama'])
+    expect(repos.settings.getTaskRoutes().find(t => t.taskType === 'template')?.providerId).toBe('ccr')
   })
 
   it('tokenizes Chinese phrases into bigrams for accurate FTS5 matching', () => {

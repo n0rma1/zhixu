@@ -1,21 +1,20 @@
-import React, { useState } from 'react'
+import React from 'react'
 import {
-  Archive,
   ArrowRightLeft,
-  CheckCircle2,
-  Edit3,
   FolderSearch,
-  ListTodo,
   Plus,
   RefreshCw,
-  Shield,
   Sparkles
 } from 'lucide-react'
 import { PLAYBOOKS, STATUS_LABELS, TIER_LABELS } from '@shared/constants/playbooks'
 import { IPC_CHANNELS } from '@shared/ipc/channels'
+import { isLinkedSource, isWorkspaceCard } from '@shared/project-knowledge'
 import type { KnowledgeTier, Project } from '@shared/types/domain'
 import heroMountain from '../assets/hero_mountain.png'
+import { KnowledgeLibrary } from '../components/KnowledgeLibrary'
 import { KeyDocsPanel } from '../components/KeyDocsPanel'
+import { SourceActions } from '../components/CancelJobButton'
+import { useArchive } from '../stores/archive'
 import { useAppStore } from '../stores/appStore'
 
 const tierColor = (t: KnowledgeTier) => (t === 'personal' ? 'purple' : t === 'product' ? 'cyan' : 'blue')
@@ -62,8 +61,8 @@ export const ProjectsPage: React.FC = () => {
       <div className="grid3">
         {projects.map((p) => {
           const docs = deliverables.filter((d) => d.projectId === p.id)
-          const pCards = cards.filter((c) => c.projectId === p.id)
-          const pSrcs = sources.filter((s) => s.projectId === p.id)
+          const pCards = cards.filter((c) => isWorkspaceCard(p, c))
+          const pSrcs = sources.filter((s) => isLinkedSource(p, s))
           return (
             <div key={p.id} className="card card-pad stack">
               <div className="between">
@@ -85,7 +84,7 @@ export const ProjectsPage: React.FC = () => {
               </div>
               <div className="row wrap gap6">
                 <span className="pill">{docs.length} 份交付物</span>
-                <span className="pill cyan">{pCards.length} 张项目卡片</span>
+                <span className="pill cyan">{pCards.length} 张知识卡片</span>
                 <span className="pill green">{pSrcs.length} 个挂载目录</span>
               </div>
               <div className="between" style={{ paddingTop: 10, borderTop: '1px solid var(--border)' }}>
@@ -122,7 +121,6 @@ export const ProjectDetailPage: React.FC = () => {
     toast
   } = useAppStore()
 
-  const [selectedCardIds, setSelectedCardIds] = useState<Set<string>>(new Set())
 
   const p = projects.find((x) => x.id === activeProjectId) || projects[0]
   if (!p) {
@@ -138,32 +136,9 @@ export const ProjectDetailPage: React.FC = () => {
 
   const pb = PLAYBOOKS[p.line] || PLAYBOOKS['交付实施']
   const docs = deliverables.filter((d) => d.projectId === p.id)
-  const srcs = sources.filter((s) => s.projectId === p.id || (s.tier === 'product' && s.productId === p.productId))
-  const pCards = cards.filter((c) => c.projectId === p.id)
-  const pendingCount = pCards.filter((c) => c.cardType === '待确认项').length
-
-  const batchArchive = async () => {
-    const ids = Array.from(selectedCardIds)
-    if (ids.length === 0) return
-    const res = await invoke<{ archived: number }>(IPC_CHANNELS.KB_BATCH_ARCHIVE_CARDS, { ids })
-    if (res) {
-      setSelectedCardIds(new Set())
-      await bootstrap()
-      toast(`已批量归档 ${res.archived} 张项目卡片`)
-    }
-  }
-
-  const batchToTodo = async () => {
-    const ids = Array.from(selectedCardIds)
-    if (ids.length === 0) return
-    const res = await invoke<{ created: number }>(IPC_CHANNELS.KB_BATCH_CARDS_TO_TODO, { ids })
-    if (res) {
-      setSelectedCardIds(new Set())
-      await bootstrap()
-      toast(`已批量将 ${res.created} 张卡片转为项目待办`)
-    }
-  }
-
+  const srcs = sources.filter((s) => isLinkedSource(p, s))
+  const pCards = cards.filter((c) => isWorkspaceCard(p, c))
+  const productSpace = p.line === '产品' && !!p.productId
   const resync = async (id: string) => {
     const res = await invoke<{ report: { skippedUnchanged: number; keyFilesCount: number } }>(
       IPC_CHANNELS.SOURCE_SYNC_NOW,
@@ -173,20 +148,6 @@ export const ProjectDetailPage: React.FC = () => {
       await bootstrap()
       toast(`目录编目已刷新：跳过未改 ${res.report.skippedUnchanged} 份，识别 ${res.report.keyFilesCount} 份核心关键文档`)
     }
-  }
-
-  const convertCardToTodo = async (id: string) => {
-    const todo = await invoke(IPC_CHANNELS.KB_CARD_TO_TODO, { id })
-    if (todo) {
-      await bootstrap()
-      toast('已转为项目待办')
-    }
-  }
-
-  const archiveCard = async (id: string) => {
-    await invoke(IPC_CHANNELS.KB_ARCHIVE_CARD, { id })
-    await bootstrap()
-    toast('已归档该卡片')
   }
 
   const handoffDelivery = async () => {
@@ -333,172 +294,38 @@ export const ProjectDetailPage: React.FC = () => {
               <div className="col flex1">
                 <div className="row gap6">
                   <strong className="ellipsis">{s.name}</strong>
-                  <span className={`pill ${tierColor(s.tier)}`}>{TIER_LABELS[s.tier]}</span>
+                  <span className={`pill ${tierColor(s.tier)}`}>{s.mixed ? '混合目录' : TIER_LABELS[s.tier]}</span>
                 </div>
                 <span className="mono subtle ellipsis">{s.rootPath}</span>
                 <span className="subtle">
-                  Word {s.stats.docx} · Excel {s.stats.xlsx} · PDF {s.stats.pdf} · MD {s.stats.md} · TXT {s.stats.txt}
+                  Word {s.stats.docx} · Excel {s.stats.xlsx} · PDF {s.stats.pdf} · PPT {s.stats.pptx || 0} · MD {s.stats.md} · TXT {s.stats.txt}
                   {s.stats.code ? ` · 代码 ${s.stats.code}` : ''}
                 </span>
               </div>
-              <div className="row gap6">
+              <SourceActions sourceId={s.id}>{running => <>
                 <button
                   className="btn soft xs"
-                  onClick={() => setModal({ type: 'curateSource', sourceId: s.id })}
+                  onClick={() => s.mixed ? useArchive.getState().open(s.id) : setModal({ type: 'curateSource', sourceId: s.id })}
                 >
-                  <Sparkles size={12} /> 整理提炼
+                  <Sparkles size={12} /> 整理与提炼
                 </button>
-                <button className="btn xs" onClick={() => resync(s.id)}>
+                <button className="btn xs" disabled={running} onClick={() => s.mixed ? useArchive.getState().open(s.id,{action:'scan'}) : resync(s.id)}>
                   <RefreshCw size={12} /> 同步
                 </button>
-              </div>
+              </>}</SourceActions>
             </div>
           ))}
         </div>
       </div>
 
       <div style={{ marginBottom: 14 }}>
-        <KeyDocsPanel projectId={p.id} title="本项目已定位关键文档（蓝图 / 需求 / 设计 / 计划）" />
+        <KeyDocsPanel
+          projectId={p.id}
+          title={productSpace ? '产品空间关键文档' : '本项目已定位关键文档（蓝图 / 需求 / 设计 / 计划）'}
+        />
       </div>
 
-      <div className="card">
-        <div className="card-head wrap">
-          <div className="row wrap gap8">
-            <h3>本项目专属知识卡片（{pCards.length} 张 · 默认强隔离仅本项目可见）</h3>
-            {pCards.length > 0 && (
-              <>
-                <button
-                  className="btn ghost xs"
-                  onClick={() =>
-                    setSelectedCardIds(
-                      selectedCardIds.size === pCards.length
-                        ? new Set()
-                        : new Set(pCards.map((c) => c.id))
-                    )
-                  }
-                >
-                  {selectedCardIds.size === pCards.length ? '取消全选' : '全选'}
-                </button>
-                {pendingCount > 0 && (
-                  <button
-                    className="btn ghost xs"
-                    onClick={() =>
-                      setSelectedCardIds(
-                        new Set(pCards.filter((c) => c.cardType === '待确认项').map((c) => c.id))
-                      )
-                    }
-                  >
-                    仅选待确认 ({pendingCount})
-                  </button>
-                )}
-              </>
-            )}
-          </div>
-          <div className="row wrap gap6">
-            {selectedCardIds.size > 0 && (
-              <>
-                <button
-                  className="btn solid xs"
-                  onClick={() => {
-                    const ids = Array.from(selectedCardIds)
-                    setSelectedCardIds(new Set())
-                    setModal({ type: 'batchConfirmCards', cardIds: ids })
-                  }}
-                >
-                  <CheckCircle2 size={12} /> 批量确认 ({selectedCardIds.size})
-                </button>
-                <button className="btn soft xs" onClick={batchToTodo}>
-                  <ListTodo size={12} /> 批量转待办 ({selectedCardIds.size})
-                </button>
-                <button className="btn danger xs" onClick={batchArchive}>
-                  <Archive size={12} /> 批量归档 ({selectedCardIds.size})
-                </button>
-              </>
-            )}
-            <button className="btn ghost xs" onClick={() => setPage('kb')}>
-              进入三层知识库 →
-            </button>
-          </div>
-        </div>
-        <div>
-          {pCards.length > 0 ? (
-            pCards.map((c) => {
-              const isPendingConfirm = c.cardType === '待确认项'
-              const isChecked = selectedCardIds.has(c.id)
-              return (
-                <div
-                  key={c.id}
-                  className="lrow"
-                  style={{
-                    alignItems: 'flex-start',
-                    background: isChecked
-                      ? 'var(--brand-soft)'
-                      : isPendingConfirm
-                        ? 'var(--amber-soft)'
-                        : undefined
-                  }}
-                >
-                  <input
-                    type="checkbox"
-                    style={{ width: 15, height: 15, marginTop: 3, flexShrink: 0 }}
-                    checked={isChecked}
-                    onChange={() =>
-                      setSelectedCardIds((prev) => {
-                        const next = new Set(prev)
-                        if (next.has(c.id)) next.delete(c.id)
-                        else next.add(c.id)
-                        return next
-                      })
-                    }
-                  />
-                  <span className={`pill ${isPendingConfirm ? 'amber' : 'blue'}`}>{c.cardType}</span>
-                  <div className="col flex1 gap4">
-                    <strong>{c.title}</strong>
-                    <span className="muted" style={{ fontSize: 12.5, whiteSpace: 'pre-wrap' }}>
-                      {c.content}
-                    </span>
-                    <span className="subtle">
-                      出处：{c.originLabel} · {c.versionLabel}
-                    </span>
-                  </div>
-                  <div className="row wrap gap6" style={{ justifyContent: 'flex-end', maxWidth: 310 }}>
-                    {isPendingConfirm && (
-                      <>
-                        <button
-                          className="btn solid xs"
-                          onClick={() => setModal({ type: 'confirmCard', cardId: c.id })}
-                        >
-                          <CheckCircle2 size={12} /> 确认结论
-                        </button>
-                        <button className="btn soft xs" onClick={() => convertCardToTodo(c.id)}>
-                          <ListTodo size={12} /> 转待办
-                        </button>
-                      </>
-                    )}
-                    <button
-                      className="btn ghost xs"
-                      onClick={() => setModal({ type: 'editCard', cardId: c.id })}
-                    >
-                      <Edit3 size={12} /> 编辑
-                    </button>
-                    <button
-                      className="btn purple xs"
-                      onClick={() => setModal({ type: 'promote', cardId: c.id })}
-                    >
-                      <Shield size={12} /> 沉淀至个人层
-                    </button>
-                    <button className="btn ghost xs" onClick={() => archiveCard(c.id)}>
-                      <Archive size={12} /> 归档
-                    </button>
-                  </div>
-                </div>
-              )
-            })
-          ) : (
-            <div className="card-pad subtle">当前项目暂无卡片，请指定本地目录自动扫描提取。</div>
-          )}
-        </div>
-      </div>
+      <KnowledgeLibrary key={p.id} pool={pCards} project={p} />
     </div>
   )
 }

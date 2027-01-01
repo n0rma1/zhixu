@@ -1,5 +1,6 @@
 import React, { useState } from 'react'
 import { Archive, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { cloudProtocols, isCloudProtocol } from '@shared/cloud-model'
 import { IPC_CHANNELS } from '@shared/ipc/channels'
 import type { BootstrapPayload, ModelProvider, PptThemeId, TaskRouteType } from '@shared/types/domain'
 import { useAppStore } from '../stores/appStore'
@@ -84,7 +85,7 @@ export const SettingsPage: React.FC<{ embedded?: boolean }> = ({ embedded = fals
           <div>
             <h1>模型引擎与桌面系统设置</h1>
             <p>
-              默认调用本地 CCR（Claude Code Router），内置一键切换本地 Codex CLI（强制只读沙箱）或配置云端 API；所有密钥经系统密钥链加密存储。
+              可选择本地 Claude Code CLI、Codex CLI（只读沙箱）或云端 API。密钥由系统密钥链加密存储。
             </p>
           </div>
           <div className="row wrap gap8">
@@ -104,7 +105,7 @@ export const SettingsPage: React.FC<{ embedded?: boolean }> = ({ embedded = fals
       {embedded && (
         <div className="between wrap" style={{ marginBottom: 12 }}>
           <span className="subtle">
-            默认调用本地 CCR / Codex 只读沙箱或云端 API（API Key 经系统密钥链加密存储）
+            本地 Claude Code CLI / Codex CLI（只读沙箱）/ 云端 API
           </span>
           <div className="row wrap gap8">
             <button className="btn sm" onClick={backupWorkspace}>
@@ -125,7 +126,7 @@ export const SettingsPage: React.FC<{ embedded?: boolean }> = ({ embedded = fals
         <div className="card card-pad stack">
           <div className="between">
             <h3>1. 模型提供方配置（Provider）</h3>
-            <span className="subtle">API Key 经 macOS Keychain / Windows DPAPI 加密存储，绝不明文落盘</span>
+            <span className="subtle">通过「新增模型」接入自己的 API，密钥在本机加密存储。</span>
           </div>
           <div className="grid2">
             {providers.map((p) => (
@@ -155,30 +156,33 @@ export const SettingsPage: React.FC<{ embedded?: boolean }> = ({ embedded = fals
                   )}
                 </div>
                 <p className="subtle" style={{ lineHeight: 1.5 }}>
-                  {p.config.desc || ''}
+                  {isCloudProtocol(p.type) ? cloudProtocols[p.type] : p.config.desc || ''}
                 </p>
 
                 {p.type === 'ccr' ? (
-                  <div className="grid2">
-                    <label className="field">
-                      <span>CCR 网关地址</span>
-                      <input
-                        type="text"
-                        defaultValue={p.config.endpoint || ''}
-                        onBlur={(e) => updateProviderField(p, 'endpoint', e.target.value)}
-                      />
-                    </label>
-                    <label className="field">
-                      <span>对接模式</span>
-                      <select
-                        value={p.config.mode || 'gateway'}
-                        onChange={(e) => updateProviderField(p, 'mode', e.target.value)}
-                      >
-                        <option value="gateway">自动（优先 CCR 网关，自动回退本机 Claude CLI）</option>
-                        <option value="cli">强制本地 CLI 模式（ccr / claude）</option>
-                      </select>
-                    </label>
-                  </div>
+                  <label className="field">
+                    <span>Claude Code 可执行路径（留空自动探测）</span>
+                    <input
+                      type="text"
+                      defaultValue={p.config.binPath || ''}
+                      placeholder={p.detectedBinPath || '填写 claude 可执行文件的绝对路径'}
+                      disabled={!!testingId}
+                      onBlur={(e) => {
+                        const bin = e.target.value.trim()
+                        if (bin !== (p.config.binPath || '')) {
+                          setTestResults(prev => {
+                            const next = { ...prev }
+                            delete next[p.id]
+                            return next
+                          })
+                          void updateProviderField(p, 'binPath', bin)
+                        }
+                      }}
+                    />
+                    <span className="subtle" style={{ overflowWrap: 'anywhere' }}>
+                      {p.detectedBinPath ? `已找到 ${p.detectedBinPath}` : '未找到 Claude Code CLI，请检查路径或安装 Claude Code。'}
+                    </span>
+                  </label>
                 ) : p.type === 'codex' ? (
                   <div className="grid2">
                     <label className="field">
@@ -198,6 +202,22 @@ export const SettingsPage: React.FC<{ embedded?: boolean }> = ({ embedded = fals
                         onBlur={(e) => updateProviderField(p, 'args', e.target.value)}
                       />
                     </label>
+                  </div>
+                ) : isCloudProtocol(p.type) ? (
+                  <div className="sub-panel stack gap8">
+                    <div className="between wrap gap6">
+                      <strong style={{ overflowWrap: 'anywhere' }}>{p.config.model || '待填写模型 ID'}</strong>
+                      <button className="btn soft xs" disabled={!!testingId} onClick={() => {
+                        setTestResults(prev => {
+                          const next = { ...prev }
+                          delete next[p.id]
+                          return next
+                        })
+                        setModal({ type: 'addProvider', providerId: p.id })
+                      }}>编辑模型与密钥</button>
+                    </div>
+                    <span className="subtle" style={{ overflowWrap: 'anywhere' }}>{p.config.endpoint || '待填写 API Base URL'}</span>
+                    {!p.hasApiKey && <span className="subtle">尚未配置 API Key</span>}
                   </div>
                 ) : (
                   <div className="grid2">
@@ -220,21 +240,24 @@ export const SettingsPage: React.FC<{ embedded?: boolean }> = ({ embedded = fals
                   </div>
                 )}
 
+                {(p.type !== 'ollama') && <span className="subtle">
+                  测试将发送一条固定测试指令并反馈实际执行通道（不附带知识卡片，可能消耗少量模型额度）。
+                </span>}
                 <div className="between">
                   <span className="subtle">
-                    {p.maskEnabled
+                    {p.type === 'ccr' ? '本机 CLI 直连' : p.maskEnabled && settings.desensitize.enabledForCloud
                       ? '已启用云端流式脱敏还原'
-                      : p.type === 'ccr' || p.type === 'codex' || p.type === 'ollama'
+                      : p.type === 'codex' || p.type === 'ollama'
                         ? '本机进程 / 回环直连'
                         : '直连'}
-                    {p.hasApiKey ? ' · 密钥已加密保存' : ''}
+                    {p.type !== 'ccr' && p.hasApiKey ? ' · 密钥已加密保存' : ''}
                   </span>
                   <button
                     className="btn sm"
-                    disabled={testingId === p.id}
+                    disabled={!!testingId}
                     onClick={() => testProvider(p.id)}
                   >
-                    <RefreshCw size={12} /> {testingId === p.id ? '检测中…' : '测试连通性'}
+                    <RefreshCw size={12} /> {testingId === p.id ? '检测中…' : (p.type !== 'ollama') ? '测试实际调用' : '测试连通性'}
                   </button>
                 </div>
                 {testResults[p.id] && (
@@ -252,7 +275,7 @@ export const SettingsPage: React.FC<{ embedded?: boolean }> = ({ embedded = fals
         <div className="grid2">
           <div className="card card-pad stack">
             <h3>2. 按任务类型路由模型</h3>
-            <span className="subtle">不同任务可分别路由至本地 CCR、本地 Codex 或云端模型：</span>
+            <span className="subtle">可为每类任务单独选择模型。</span>
             {(
               [
                 ['extract', '目录批量文档提炼与卡片切分'],

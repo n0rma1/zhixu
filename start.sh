@@ -78,5 +78,6 @@ else
   fi
 
   echo "[3/3] 正在启动 知序..."
+  unset ELECTRON_RUN_AS_NODE
   npm run dev
 fi

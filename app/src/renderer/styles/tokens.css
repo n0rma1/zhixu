@@ -431,6 +431,86 @@ a {
   border-color: var(--brand);
 }
 
+/* ==================== Source Card Actions (⋯ menu + sync status) ==================== */
+.source-more {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+
+/* `⋯` dropdown panel: rendered at document.body via FloatingMenu (createPortal
+   + position:fixed, z-index 900), so card/list containers can never clip or
+   cover it — above the AI dock (60) and job pills (70), below modals (1000). */
+.float-menu {
+  padding: 6px;
+  border-radius: 12px;
+  background: var(--surface-solid);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+}
+
+.source-more-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.12s;
+}
+
+.source-more-item:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+.source-more-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.source-more-item.danger {
+  color: var(--red);
+}
+
+.source-more-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border);
+}
+
+.kb-sync-refresh {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  color: var(--text-3);
+  display: grid;
+  place-items: center;
+  flex: none;
+  cursor: pointer;
+  transition: color 0.12s, background 0.12s;
+}
+
+.kb-sync-refresh:hover:not(:disabled) {
+  color: var(--brand-text);
+  background: var(--surface-hover);
+}
+
+.kb-sync-refresh:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .status-dot {
   width: 7px;
   height: 7px;
@@ -474,11 +554,29 @@ a {
   bottom: 84px;
   right: 22px;
   z-index: 70;
+  max-height: calc(100vh - 120px);
+  overflow: auto;
+  padding: 10px;
+  margin: -10px;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
   gap: 8px;
 }
+
+.job-widget-wrap > * { flex-shrink: 0; }
+.job-pill.with-actions { padding: 0 6px 0 12px; }
+.job-pill.with-actions > button:first-child {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 100%;
+  font: inherit;
+  color: inherit;
+  white-space: nowrap;
+}
+.job-pill.with-actions .ellipsis { max-width: min(125px, 15vw); }
+.job-pill.with-actions .btn { border-radius: 999px; height: 26px; font-size: 12px; }
 
 .job-pill {
   display: inline-flex;
@@ -756,6 +854,12 @@ a {
   background: var(--green-soft);
   border-color: rgba(21, 155, 120, 0.35);
   color: var(--green-text);
+}
+
+.btn.amber {
+  background: var(--amber-soft);
+  border-color: rgba(217, 138, 31, 0.35);
+  color: var(--amber-text);
 }
 
 .btn.danger {
@@ -1091,6 +1195,16 @@ textarea {
 .kb-source-info {
   min-width: min(260px, 100%);
 }
+
+.source-exclusions {
+  width: 100%;
+  color: var(--text-2);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.source-exclusions summary { cursor: pointer; }
+.source-exclusions[open] > :not(summary) { margin-top: 5px; }
 
 .kb-source-info .subtle {
   display: -webkit-box;
@@ -2247,6 +2361,187 @@ tr.sum-row td {
   border: 1px solid var(--border);
   font-size: 12.5px;
   line-height: 1.6;
+}
+
+/* pptx-preview 版式渲染舞台（真实幻灯片布局由包注入） */
+.doc-pptx-rich-stage {
+  flex: 1;
+  overflow: auto;
+  padding: 16px;
+  background: var(--surface-solid);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.doc-pptx-rich-host > * {
+  background: #fff;
+  border-radius: 6px;
+  box-shadow: 0 1px 10px rgba(15, 23, 42, 0.12);
+}
+
+/* PPT 视图切换按钮组（版式渲染 | 文本视图） */
+.doc-view-toggle {
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 2px;
+  background: var(--surface-solid);
+}
+
+.doc-view-toggle button {
+  border: none;
+  background: transparent;
+  font-size: 11.5px;
+  padding: 3px 10px;
+  border-radius: 5px;
+  cursor: pointer;
+  color: var(--text-2);
+}
+
+.doc-view-toggle button.active {
+  background: var(--brand-text);
+  color: #fff;
+}
+
+/* Markdown 插图断链占位 */
+.doc-md-img-missing {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px dashed var(--border);
+  background: var(--surface-solid);
+  color: var(--text-3);
+  font-size: 12px;
+  max-width: 100%;
+}
+
+/* PPT 版式渲染中无法解码的图片（EMF/WMF 等）占位，沿用原 <img> 的内联定位样式 */
+.doc-pptx-img-missing {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  box-sizing: border-box;
+  padding: 4px 8px;
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  background: var(--surface-solid);
+  color: var(--text-3);
+  font-size: 11px;
+  line-height: 1.4;
+  text-align: center;
+}
+
+/* AI 重新分类预览行 */
+.doc-classify-row {
+  display: grid;
+  grid-template-columns: 16px minmax(140px, 1.4fr) auto auto 130px minmax(120px, 1fr);
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-solid);
+  font-size: 12.5px;
+}
+
+.doc-classify-row select {
+  height: 26px;
+  font-size: 12px;
+  padding: 0 6px;
+}
+
+/* AI 重新分类：顶部进度指标 / 实时动态行 / 批次明细日志 */
+.classify-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  font-size: 12.5px;
+}
+
+.classify-live {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--brand-soft);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+}
+
+.classify-batchlog {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.classify-batchlog-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+}
+
+.classify-batchlog-row .mono {
+  flex-shrink: 0;
+}
+
+/* 计划提取预览可编辑表格 */
+.plan-extract-table-wrap {
+  max-height: 340px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.plan-extract-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.plan-extract-table th {
+  position: sticky;
+  top: 0;
+  background: var(--surface-solid);
+  padding: 6px 8px;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.plan-extract-table td {
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--border);
+}
+
+.plan-extract-table input[type='text'],
+.plan-extract-table select {
+  width: 100%;
+  min-width: 90px;
+  height: 26px;
+  font-size: 12px;
+  padding: 0 6px;
+}
+
+.plan-extract-table input[type='date'] {
+  width: 118px;
+  height: 26px;
+  font-size: 12px;
+  padding: 0 4px;
+}
+
+.plan-extract-table input[type='number'] {
+  width: 56px;
+  height: 26px;
+  font-size: 12px;
+  padding: 0 4px;
 }
 
 /* Code / Plain Text Viewer */

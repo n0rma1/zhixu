@@ -23,11 +23,30 @@ export class WorkerBridge {
   private pending = new Map<string, PendingRpc>()
   private seq = 0
   private readyPromise: Promise<void> | null = null
+  // Mounted source roots reachable by the docasset:// protocol. The main
+  // process has no DB access, so this list mirrors the worker's sources.
+  private assetRootsCache: string[] = []
 
   constructor(
     private readonly getMainWindow: () => BrowserWindow | null,
     private readonly dataDir: string
   ) {}
+
+  assetRoots(): string[] {
+    return this.assetRootsCache
+  }
+
+  async refreshAssetRoots(): Promise<void> {
+    try {
+      const res = await this.invokeWorker(IPC_CHANNELS.SOURCE_LIST, {})
+      if (res.ok) {
+        const sources = (res.data as Array<{ rootPath?: string }>) || []
+        this.assetRootsCache = sources.map((s) => String(s.rootPath || '')).filter(Boolean)
+      }
+    } catch {
+      // Keep the previous roots; a transient worker hiccup must not open paths.
+    }
+  }
 
   start(): Promise<void> {
     if (this.readyPromise) return this.readyPromise
@@ -172,6 +191,13 @@ export class WorkerBridge {
     for (const channel of allChannels) {
       ipcMain.handle(channel, async (_evt, payload) => {
         const res = await this.invokeWorker(channel, payload)
+        if (
+          channel === IPC_CHANNELS.SOURCE_CREATE ||
+          channel === IPC_CHANNELS.SOURCE_REMOVE ||
+          channel === IPC_CHANNELS.SOURCE_ARCHIVE
+        ) {
+          void this.refreshAssetRoots()
+        }
         if (
           res.ok &&
           (channel === IPC_CHANNELS.EXPORT_DELIVERABLE || channel === IPC_CHANNELS.EXPORT_PLAN_TASKS)

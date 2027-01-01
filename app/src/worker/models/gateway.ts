@@ -1,7 +1,7 @@
 import type { ModelProvider, TaskRouteType } from '../../shared/types/domain'
 import type { Repositories } from '../db/seed'
 import { DesensitizationSession } from './desensitizer'
-import { CcrProviderAdapter } from './providers/ccr'
+import { ClaudeProviderAdapter } from './providers/claude'
 import { CloudProviderAdapter } from './providers/cloud'
 import { CodexProviderAdapter } from './providers/codex'
 import { OllamaProviderAdapter } from './providers/ollama'
@@ -16,20 +16,20 @@ export class ModelGateway {
   ) {}
 
   async createAdapter(provider: ModelProvider): Promise<ModelProviderAdapter> {
-    const encrypted = this.repos.settings.getProviderEncryptedKey(provider.id)
-    const apiKey = encrypted ? await this.decryptSecret(encrypted) : null
-
     switch (provider.type) {
       case 'ccr':
-        return new CcrProviderAdapter(provider, apiKey)
+        return new ClaudeProviderAdapter(provider)
       case 'codex':
         return new CodexProviderAdapter(provider)
       case 'ollama':
         return new OllamaProviderAdapter(provider)
       case 'openai':
       case 'anthropic':
-      case 'gemini':
+      case 'gemini': {
+        const encrypted = this.repos.settings.getProviderEncryptedKey(provider.id)
+        const apiKey = encrypted ? await this.decryptSecret(encrypted) : null
         return new CloudProviderAdapter(provider, apiKey)
+      }
     }
   }
 
