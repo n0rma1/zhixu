@@ -26,10 +26,11 @@ export function OrganizeDialog() {
     } else setSaving(false)
   }
   const busy = status === 'running'
-  return <div className="modal-backdrop"><div className="modal-box xl" role="dialog" aria-label="AI 智能整理">
+  // 点击弹窗外区域 = 缩起至右下角任务队列（任务与预览保留，可从队列胶囊恢复）。
+  return <div className="modal-backdrop" onClick={(e) => { if (e.target === e.currentTarget) closeModal() }}><div className="modal-box xl" role="dialog" aria-label="AI 智能整理">
     <div className="m-head">
       <h2>AI 智能整理 · {batches.flat().length} 张</h2>
-      <button className="btn ghost sm" onClick={closeModal} disabled={saving}><ChevronDown size={14}/> 收起</button>
+      <button className="btn ghost sm" onClick={closeModal} disabled={saving} title="收起到右下角任务队列，整理继续进行"><ChevronDown size={14}/> 收起</button>
     </div>
     <div className="m-body stack">
       <div className="notice blue">按产品、项目和个人层分别整理已有卡片，无需重新提取文档。按用途归纳大类，合并同义领域，再按需细分专题。优先复用已有目录，路径最多三级（大类/领域/专题）。手动分类默认不勾选，应用后只更新分类、阶段、标签和摘要。合并须另行确认。</div>

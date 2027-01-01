@@ -2337,6 +2337,23 @@ tr.sum-row td {
   max-width: 100%;
 }
 
+/* PPT 版式渲染中无法解码的图片（EMF/WMF 等）占位，沿用原 <img> 的内联定位样式 */
+.doc-pptx-img-missing {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  box-sizing: border-box;
+  padding: 4px 8px;
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  background: var(--surface-solid);
+  color: var(--text-3);
+  font-size: 11px;
+  line-height: 1.4;
+  text-align: center;
+}
+
 /* AI 重新分类预览行 */
 .doc-classify-row {
   display: grid;

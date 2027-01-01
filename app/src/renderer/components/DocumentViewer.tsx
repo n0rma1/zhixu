@@ -495,7 +495,16 @@ const SafeImg: React.FC<React.ImgHTMLAttributes<HTMLImageElement>> = ({ alt, src
       </span>
     )
   }
-  return <img {...rest} src={url} alt={alt || ''} loading="lazy" onError={() => setFailed(true)} />
+  return (
+    <img
+      {...rest}
+      src={url}
+      alt={alt || ''}
+      loading="lazy"
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+    />
+  )
 }
 
 const MarkdownRenderer: React.FC<{ text: string; basePath?: string }> = ({ text, basePath }) => {
@@ -539,6 +548,22 @@ const MarkdownRenderer: React.FC<{ text: string; basePath?: string }> = ({ text,
 }
 
 /* ==================== 5. PowerPoint (.pptx) Slide Deck Viewer ==================== */
+// pptx-preview 把压缩包内媒体统一转成 data URL 注入；EMF/WMF 等位图 Chromium
+// 无法解码，渲染失败的 <img> 统一替换为占位提示，避免整页裂图。
+const markBrokenPptxImg = (img: HTMLImageElement) => {
+  const mime = /^data:image\/([^;,]+)/.exec(img.src)?.[1] ?? ''
+  const hint =
+    mime === 'x-emf' || mime === 'x-wmf'
+      ? 'EMF/WMF 图片暂不支持版式预览'
+      : '图片无法加载'
+  const ph = document.createElement('span')
+  ph.className = 'doc-pptx-img-missing'
+  ph.setAttribute('style', img.getAttribute('style') || '')
+  ph.title = hint
+  ph.textContent = hint
+  img.replaceWith(ph)
+}
+
 const PptxRenderer: React.FC<{ slides: PreviewSlideData[]; page: number; basePath?: string }> = ({
   slides,
   page,
@@ -562,6 +587,14 @@ const PptxRenderer: React.FC<{ slides: PreviewSlideData[]; page: number; basePat
     let cancelled = false
     const ctrl = new AbortController()
     const host = document.createElement('div')
+    // Capture-phase listener swaps <img> elements that fail to decode for placeholders.
+    host.addEventListener(
+      'error',
+      (e) => {
+        if (e.target instanceof HTMLImageElement) markBrokenPptxImg(e.target)
+      },
+      true
+    )
     stage.appendChild(host)
     setRichLoading(true)
     setRichError(null)
@@ -575,6 +608,13 @@ const PptxRenderer: React.FC<{ slides: PreviewSlideData[]; page: number; basePat
         if (cancelled) return null
         return renderPptxRich(host, buf).then((viewer) => {
           viewerRef.current = viewer
+          // Images already broken before the error listener saw them (data URLs
+          // fail synchronously) are swept once after the layout render settles.
+          host.querySelectorAll('img').forEach((el) => {
+            if (el instanceof HTMLImageElement && el.complete && el.naturalWidth === 0) {
+              markBrokenPptxImg(el)
+            }
+          })
         })
       })
       .catch((err) => {

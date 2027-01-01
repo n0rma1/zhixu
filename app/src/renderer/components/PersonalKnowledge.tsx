@@ -106,7 +106,13 @@ export function PersonalKnowledgeModal() {
   }
 
   return (
-    <div className="modal-backdrop">
+    // 点击弹窗外区域 = 缩起至右下角任务队列（任务与草稿保留，可从队列胶囊恢复）。
+    <div
+      className="modal-backdrop"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) closeModal()
+      }}
+    >
       <div className="modal-box xl" role="dialog" aria-label="AI 抽取个人知识">
         <div className="m-head">
           <h2>AI 抽取个人知识</h2>

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Loader2, Sparkles, X } from 'lucide-react'
+import { ChevronDown, Loader2, Sparkles } from 'lucide-react'
 import { DOC_CATEGORIES } from '@shared/doc-categories'
 import { useAppStore } from '../stores/appStore'
 import { useDocClassification } from '../stores/docClassification'
@@ -37,12 +37,23 @@ export function DocClassifyModal() {
   }
   const busy = status === 'running'
   return (
-    <div className="modal-backdrop">
+    // 点击弹窗外区域 = 缩起至右下角任务队列（任务与预览保留，可从队列胶囊恢复）。
+    <div
+      className="modal-backdrop"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) closeModal()
+      }}
+    >
       <div className="modal-box xl" role="dialog" aria-label="AI 重新分类">
         <div className="m-head">
           <h2>AI 重新分类 · {batches.flat().length} 个文档</h2>
-          <button className="btn ghost sm" onClick={closeModal} disabled={saving}>
-            <X size={16} />
+          <button
+            className="btn ghost sm"
+            onClick={closeModal}
+            disabled={saving}
+            title="收起到右下角任务队列，分类继续进行"
+          >
+            <ChevronDown size={14} /> 收起
           </button>
         </div>
         <div className="m-body stack">
