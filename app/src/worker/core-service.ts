@@ -63,7 +63,8 @@ import { confirmPersonalKnowledge, extractPersonalKnowledge } from './ingestion/
 import { buildPromotePreview, confirmPromoteCard } from './ingestion/promote'
 import { classifyDocBatch, CLASSIFY_BATCH_SIZE } from './ingestion/doc-classify'
 import { previewPlanExtraction } from './ingestion/plan-extract'
-import { curateSelectedFiles, previewDirectoryScan, syncDataSource } from './ingestion/scanner'
+import { curateSelectedFiles, previewDirectoryScan, syncDataSource, type SyncReport } from './ingestion/scanner'
+import { AutoScanScheduler } from './ingestion/auto-scan'
 import { SourceWatcherManager } from './ingestion/watcher'
 import { discoverClaudeBinary } from './models/cli-discovery'
 import { ModelGateway, type SecretResolver } from './models/gateway'
@@ -78,6 +79,7 @@ export class ZhixuCoreService {
   readonly archive: ArchiveService
   readonly gateway: ModelGateway
   readonly watcher: SourceWatcherManager
+  readonly autoScan: AutoScanScheduler
   private readonly sourceJobs: SourceJobs
   private readonly changedDuringJob = new Set<string>()
   private readonly activeAborts = new Map<string, AbortController>()
@@ -111,6 +113,14 @@ export class ZhixuCoreService {
       this.emitEvent(IPC_EVENTS.SOURCE_FILE_CHANGED, { sourceId, paths })
       this.scanChangedSource(sourceId)
     })
+    // Timed zero-token fallback sweep: the realtime watcher only covers
+    // realtime mounts and can miss events, so every mounted, non-paused
+    // source is re-checked on a fixed interval (re-entry safe, cleared on dispose).
+    this.autoScan = new AutoScanScheduler({
+      listSources: () => this.repos.kb.listSources(),
+      shouldSkip: (s) => !!this.sourceJobs.forSource(s.id) || (s.mixed === true && this.archive.paused(s.id)),
+      scan: (s) => this.scanChangedSource(s.id)
+    })
   }
 
   private discardWatchChanges(id: string) {
@@ -131,22 +141,33 @@ export class ZhixuCoreService {
         this.changedDuringJob.add(id)
         return
       }
-      void this.archive.run(src, { action: 'scan' }).catch(() => {})
+      // Background auto-triggered scans stay strictly zero-token:
+      // rule-based screening only, never a silent model call.
+      void this.archive.run(src, { action: 'scan', localOnly: true }).catch(() => {})
       return
     }
-    void this.scanSource(src, {}).then(({ report }) => {
-      if (report.createdCards > 0) this.emitEvent(IPC_EVENTS.KB_QUEUE_UPDATED, report)
-      if (report.detectedConflicts > 0) this.emitEvent(IPC_EVENTS.KB_CONFLICT_DETECTED, report)
+    void this.scanSource(src, { useLlm: false }).then(({ report }) => {
+      this.notifyScanChanges(report)
     }).catch(() => {})
+  }
+
+  /** Notifies the renderer on the existing event channels once a background scan changed something. */
+  private notifyScanChanges(report: SyncReport) {
+    if (report.parsedFiles > 0 || report.removedFiles > 0 || report.createdCards > 0 ||
+        report.detectedConflicts > 0) {
+      this.emitEvent(IPC_EVENTS.KB_QUEUE_UPDATED, report)
+    }
+    if (report.detectedConflicts > 0) this.emitEvent(IPC_EVENTS.KB_CONFLICT_DETECTED, report)
   }
 
   private async scanSource(src: DataSource, input: Record<string, unknown>, requestId?: string) {
     const report = await this.sourceJobs.run('folder_scan', { ...src, requestId }, job =>
       syncDataSource(this.repos, this.gateway, src, {
         ...job,
-        // Scan-time AI classification runs whenever a model is configured;
-        // the first mount scan passes useLlm:false to stay fast (see SOURCE_CREATE).
-        useLlm: input.useLlm !== false,
+        // Catalog scans are strictly zero-token unless a caller explicitly
+        // opts in; AI classification is a separate, user-initiated action
+        // (reclassification entry / curation with extraction).
+        useLlm: input.useLlm === true,
         pptOnly: input.pptOnly === true,
         pptOcr: input.pptOcr === true,
         extractMode: input.extractMode === 'key_only' || input.extractMode === 'all' ? input.extractMode : 'catalog_only'
@@ -154,13 +175,15 @@ export class ZhixuCoreService {
     return { source: this.repos.kb.getSource(src.id)!, report }
   }
 
-  startWatchers(): void {
+  startBackgroundSync(): void {
     for (const s of this.repos.kb.listSources()) {
       this.watcher.watchSource(s)
     }
+    this.autoScan.start()
   }
 
   dispose(): void {
+    this.autoScan.stop()
     this.watcher.closeAll()
     for (const job of this.sourceJobs.list()) this.sourceJobs.cancel(job.jobId)
     for (const c of this.activeAborts.values()) c.abort()
@@ -361,8 +384,8 @@ export class ZhixuCoreService {
         })()
         this.watcher.watchSource(src)
         if (mixed) return { source:src }
-        // First mount scan stays zero-token (fast catalog); later refreshes
-        // and the reclassification entry run the AI role classifier.
+        // All catalog scans stay zero-token by default (strict local catalog +
+        // rule screening); AI classification runs only on explicit user actions.
         return this.scanSource(src, { ...p, pptOnly: false, useLlm: false }, requestId)
       }
       case IPC_CHANNELS.SOURCE_SYNC_NOW: {

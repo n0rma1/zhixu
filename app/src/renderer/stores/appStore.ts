@@ -45,6 +45,7 @@ export type ModalState =
   | { type: 'newProject' }
   | { type: 'folderScan'; projectId?: string }
   | { type: 'curateSource'; sourceId: string }
+  | { type: 'unbindToMixed'; sourceId: string }
   | { type: 'archive'; sourceId: string }
   | { type: 'organize' }
   | { type: 'compose'; kind: import('@shared/knowledge-library').Composition['kind']; ids: string[] }
@@ -694,6 +695,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (modal.type === 'curateSource') {
         const src = s.sources.find((x) => x.id === modal.sourceId)
         note = `打开目录知识整理工作流：${src?.name || ''}`
+      } else if (modal.type === 'unbindToMixed') {
+        const src = s.sources.find((x) => x.id === modal.sourceId)
+        note = `打开解绑转混合目录确认：${src?.name || ''}`
       } else if (modal.type === 'confirmCard') {
         const c = s.cards.find((x) => x.id === modal.cardId)
         note = `打开待确认项结论确认：${c?.title || ''}`

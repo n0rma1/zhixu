@@ -41,6 +41,7 @@ export const ModalsRoot: React.FC = () => {
   }
   if (
     modal.type === 'curateSource' ||
+    modal.type === 'unbindToMixed' ||
     modal.type === 'confirmCard' ||
     modal.type === 'batchConfirmCards' ||
     modal.type === 'editCard' ||
@@ -662,7 +663,7 @@ const FolderScanModal: React.FC = () => {
       return
     }
     toast(
-      `目录编目完成（共 ${res.report.totalScanned} 份）：已识别 ${res.report.keyFilesCount} 份核心文档，自动过滤 ${res.report.noiseFilesCount} 份原始数据/低价值文件，请勾选整理提炼`
+      `目录编目完成（共 ${res.report.totalScanned} 份）：已识别 ${res.report.keyFilesCount} 份核心文档，自动过滤 ${res.report.noiseFilesCount} 份原始数据/低价值文件，请点击「整理与提炼」精选入库`
     )
   }
 
@@ -840,7 +841,7 @@ const FolderScanModal: React.FC = () => {
           {!pending && <button className="btn" disabled={!rootPath.trim()}
             onClick={() => runPreview(rootPath.trim())}>{preview ? '重新预览' : '预览目录'}</button>}
           {!pending && <button className="btn solid" onClick={startScan}>
-            {tier === 'mixed' ? '挂载并智能归档 →' : '挂载目录并进入整理工作流 →'}
+            {tier === 'mixed' ? '挂载并智能归档 →' : '挂载目录并进入整理与提炼 →'}
           </button>}
         </div>
       </div>
