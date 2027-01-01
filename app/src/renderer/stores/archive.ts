@@ -29,8 +29,10 @@ export const useArchive = create<ArchiveState>((set,get)=>({
   async run(sourceId,op) {
     const pause = op.action === 'pause'
     if (get().busy && !pause) return null
-    if (!pause && op.action !== 'list' && useSourceJobs.getState().jobs.some(job =>
-      job.sourceId === sourceId && isActive(job))) {
+    // 静默任务（本地 0-Token 扫描）同样占用该目录，须一并避让。
+    if (!pause && op.action !== 'list' &&
+      [...useSourceJobs.getState().jobs, ...useSourceJobs.getState().silent].some(job =>
+        job.sourceId === sourceId && isActive(job))) {
       useAppStore.getState().toast('该目录仍有任务在运行，请先等待完成或取消任务')
       return null
     }
@@ -40,7 +42,7 @@ export const useArchive = create<ArchiveState>((set,get)=>({
       const result = await window.zhixu.invoke<ArchiveReport>(IPC_CHANNELS.SOURCE_ARCHIVE,{sourceId,...op})
       if (!result.ok && result.code === 'JOB_CANCELLED' && !pause) {
         const app = useAppStore.getState()
-        app.toast('已取消智能归档，已保存的结果将保留')
+        app.toast('已取消整理任务，已保存的结果将保留')
         const latest = await window.zhixu.invoke<ArchiveReport>(IPC_CHANNELS.SOURCE_ARCHIVE,{sourceId,action:'list'})
         if (!latest.ok) throw new Error(latest.message)
         set({report:{ ...latest.data, message: '本次扫描已取消，已保存的结果将保留。' }})

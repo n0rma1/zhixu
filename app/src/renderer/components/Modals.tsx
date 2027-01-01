@@ -562,7 +562,11 @@ const FolderScanModal: React.FC = () => {
 
   const [previewing, setPreviewing] = useState(false)
   const [requestId, setRequestId] = useState('')
-  const active = useSourceJobs(s => s.jobs.find(j => j.requestId === requestId && isActive(j)))
+  // 预览与挂载首扫都按 requestId 找任务；挂载首扫是静默扫描（不进右下角队列），
+  // 但弹窗内仍要展示进度与取消按钮，故同时检索 silent 列表。
+  const active = useSourceJobs(s =>
+    s.jobs.find(j => j.requestId === requestId && isActive(j)) ||
+    s.silent.find(j => j.requestId === requestId && isActive(j)))
   const pending = scanning || previewing
 
   const runPreview = async (path: string) => {
@@ -589,7 +593,7 @@ const FolderScanModal: React.FC = () => {
 
   const startScan = async () => {
     if (!rootPath.trim() || !name.trim()) return toast('请选择或填写本地文件夹路径与资料源名称')
-    if (tier === 'mixed' && useArchive.getState().busy) return toast('请先完成或暂停当前智能归档')
+    if (tier === 'mixed' && useArchive.getState().busy) return toast('请先完成或暂停当前整理任务')
     if (tier === 'project' && !projectId) return toast('请先新建一个项目空间，再挂载项目客户层目录')
     setScanning(true)
 
@@ -634,7 +638,8 @@ const FolderScanModal: React.FC = () => {
     // Once the worker starts scanning, the mount exists even if the scan
     // is cancelled. Return to that source rather than offering to add it twice.
     if (!res) {
-      const job = useSourceJobs.getState().jobs.find(j => j.requestId === id)
+      const jobs = useSourceJobs.getState()
+      const job = [...jobs.jobs, ...jobs.silent].find(j => j.requestId === id)
       if (job?.sourceId && useAppStore.getState().modal === modal) {
         closeModal()
         setKbTab('sources')
@@ -707,7 +712,7 @@ const FolderScanModal: React.FC = () => {
             <label className="field">
               <span>挂载方式</span>
               <select value={tier} onChange={(e) => setTier(e.target.value as KnowledgeTier | 'mixed')}>
-                <option value="mixed">AI 智能识别 · 混合工作目录</option>
+                <option value="mixed">整理与提炼 · 混合工作目录</option>
                 <option value="project">项目客户层（严格隔离）</option>
                 <option value="product">产品标准层</option>
                 <option value="personal">个人通用层</option>
@@ -762,7 +767,7 @@ const FolderScanModal: React.FC = () => {
               ? '允许同一目录归入多个产品、售前和实施空间。未确定归属的文件暂不入库。' : '请仅挂载可跨项目使用的个人资料。'}</div>}
           </div>
           {tier === 'mixed' && <div className="sub-panel stack gap8">
-            <strong>智能归档策略</strong>
+            <strong>整理与提炼策略</strong>
             <label className="row gap6"><input type="checkbox" checked={useAi} onChange={e=>setUseAi(e.target.checked)}/>
               使用知识提炼模型辅助识别（发送相对路径与正文摘要，关闭后仅在本机按规则归档）</label>
             <div className="row gap8 wrap">
@@ -841,7 +846,7 @@ const FolderScanModal: React.FC = () => {
           {!pending && <button className="btn" disabled={!rootPath.trim()}
             onClick={() => runPreview(rootPath.trim())}>{preview ? '重新预览' : '预览目录'}</button>}
           {!pending && <button className="btn solid" onClick={startScan}>
-            {tier === 'mixed' ? '挂载并智能归档 →' : '挂载目录并进入整理与提炼 →'}
+            {tier === 'mixed' ? '挂载并开始整理 →' : '挂载目录并进入整理与提炼 →'}
           </button>}
         </div>
       </div>

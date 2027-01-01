@@ -3122,7 +3122,7 @@
 
       return `
         <div class="notice brand between wrap">
-          <span><strong>本地编目 → 智能归档 → 提炼知识</strong>　混合工作目录可匹配多个空间、发现新项目，演示稿按章节提炼。挂载目录先做智能编目与防噪音分级（自动过滤原始 CSV/纯链接），产品目录下的实施资料仅作引用。自动复用重复知识，新增结论入库，规则冲突提交裁决。</span>
+          <span><strong>本地编目 → 确认归属 → 提炼知识</strong>　混合工作目录可匹配多个空间、发现新项目，演示稿按章节提炼。挂载目录先做智能编目与防噪音分级（自动过滤原始 CSV/纯链接），产品目录下的实施资料仅作引用。自动复用重复知识，新增结论入库，规则冲突提交裁决。</span>
           <button class="btn-primary btn-sm" id="btnMountDirCard">+ 添加本地目录</button>
         </div>
 
@@ -3153,16 +3153,16 @@
               </div>
               <div class="row wrap" style="gap:6px;">
                 ${s.tier==='mixed'
-                  ? `<button class="btn-primary btn-sm" data-archive="${s.id}">✦ 智能归档工作台</button>`
+                  ? `<button class="btn-primary btn-sm" data-archive="${s.id}">✦ 整理与提炼</button>`
                   : `<button class="btn-primary btn-sm" data-src-curate="${s.id}">✦ 整理与提炼</button>`}
                 <div class="src-more">
                   <button class="btn-ghost btn-sm" data-src-more="${s.id}" aria-haspopup="menu" title="更多目录操作">⋯</button>
                   <div class="src-more-panel" data-more-panel="${s.id}" hidden>
                     ${s.tier==='mixed'
-                      ? `<button class="src-more-item" data-arc-sync="${s.id}" title="进入智能归档工作台执行增量扫描">⟳ 立即重新扫描</button>`
+                      ? `<button class="src-more-item" data-arc-sync="${s.id}" title="进入整理与提炼执行增量扫描">⟳ 立即重新扫描</button>`
                       : `<button class="src-more-item" data-src-sync="${s.id}" title="本地增量编目，不消耗模型 Token">⟳ 立即重新扫描</button>
                          <div class="src-more-sep"></div>
-                         <button class="src-more-item" data-arc-enable="${s.id}" title="保留原文件与已有知识卡片归属，切换到智能归档工作台">⛓ 解绑${TIER_LABEL[s.tier]}，更新为混合目录</button>`}
+                         <button class="src-more-item" data-arc-enable="${s.id}" title="保留原文件与已有知识卡片归属，切换到整理与提炼视图">⛓ 解绑${TIER_LABEL[s.tier]}，更新为混合目录</button>`}
                     <div class="src-more-sep"></div>
                     <button class="src-more-item danger" data-src-del="${s.id}" title="仅解除挂载，不移动或删除磁盘原文件">🗑 移除挂载</button>
                   </div>
@@ -3739,17 +3739,17 @@
             <div class="notice amber" style="margin:0;">即将把目录 <b>${libEscape(src.name)}</b> 从「${TIER_LABEL[src.tier]}」单一空间绑定切换为混合目录：</div>
             <ul style="margin:0;padding-left:18px;display:flex;flex-direction:column;gap:8px;">
               <li>不会移动或修改磁盘上的任何原文件；已有知识卡片保持原有空间归属不变，历史交付物引用快照保持完好。</li>
-              <li>转换后目录入口变为「智能归档工作台」：新文件将按内容自动初筛分流到项目 / 产品 / 个人空间并给出归档建议（首次分析仅用本机规则，可在归档设置中启用模型）。</li>
+              <li>转换后目录入口变为「整理与提炼」：新文件将按内容自动初筛分流到项目 / 产品 / 个人空间并给出归属建议（首次分析仅用本机规则，可在设置中启用模型）。</li>
               <li>当前版本暂不支持一键切回单一空间绑定；如需恢复，可在「⋯」更多菜单中移除挂载后重新按原空间类型挂载目录。</li>
             </ul>
           </div>`,
-          '<button class="btn-ghost" id="mCan">取消</button><button class="btn-primary" id="mOk">确认解绑并进入智能归档工作台</button>',true);
+          '<button class="btn-ghost" id="mCan">取消</button><button class="btn-primary" id="mOk">确认解绑并进入「整理与提炼」</button>',true);
         $('#mCan').onclick=closeModal;$('#mOk').onclick=()=>{
           src.tier='mixed';src.projectId=null;src.productId=null;
           src.options={...policyDefaults(),useAi:false};
           src.archive=archiveDemo(src);
           src.archive.files.push(...(src.presentations||[]).map(r=>({...r,status:'匹配已有',reason:'沿用原归属',refs:[]})));
-          render();showToast('已解绑原空间，正在切换为混合目录的智能归档工作台…');demoArchiveOpen(src.id,true)
+          render();showToast('已解绑原空间，正在切换为混合目录的「整理与提炼」视图…');demoArchiveOpen(src.id,true)
         };
       });
       $$('[data-src-curate]').forEach(b => b.addEventListener('click', () => openCurateSourceModal(b.dataset.srcCurate)));
@@ -4041,7 +4041,7 @@
     const archivePolicies = {
       useAi:'使用知识提炼模型辅助识别（相对路径与正文摘要）',
       autoMatch:'高可信匹配自动归档', autoCreate:'高可信新空间自动创建',
-      autoExtract:'自动提炼已归档关键文档', pptOcr:'识别 PPT 图片文字'
+      autoExtract:'自动提炼已归属关键文档', pptOcr:'识别 PPT 图片文字'
     };
     const policyDefaults = () => ({useAi:true,autoMatch:true,autoCreate:false,autoExtract:false,pptOcr:false});
     const policyHtml = config => Object.entries(archivePolicies).map(([key,title]) =>
@@ -4200,7 +4200,7 @@
         files.push({id:'established-'+index,path:'交付/华东制造/'+title,status:'建议新建',target:'',refs:[],locked:false,
           reason:'华东制造仓储升级项目编号一致，已覆盖启动、需求与验收阶段。',mature:true});
       }
-      return {files:files.filter(row=>!demoIgnored(src.excludeRules,row.path)),history:[],selected:[],pane:'归档建议',filter:'全部',folder:'',mode:'各自归档',options:src.options||policyDefaults(),open:[],search:''};
+      return {files:files.filter(row=>!demoIgnored(src.excludeRules,row.path)),history:[],selected:[],pane:'归属与提炼',filter:'待确认归属',folder:'',mode:'各自归档',options:src.options||policyDefaults(),open:[],search:''};
     }
     function demoArchiveOpen(id, scan=false) {
       const src=STATE.sources.find(s=>s.id===id);
@@ -4211,7 +4211,7 @@
       if(sourceBusy(src) && !STATE.sourceJobs.get(src.id).archive)return showToast('该目录已有任务，请先查看右下角进度');
       STATE.archiveJob=src; a.minimized=false;
       const opts=(items,value)=>Object.entries(items).map(([k,n])=>`<option value="${esc(k)}" ${k===value?'selected':''}>${esc(n)}</option>`).join('');
-      const eligible=r=>!['独立挂载','异常'].includes(r.status);
+      const eligible=r=>!['独立挂载','异常','已舍弃'].includes(r.status);
       const model=()=>a.options.useAi?'模型与本地证据':'本地规则';
       const selected=()=>a.files.filter(r=>a.selected.includes(r.id)&&eligible(r));
       function setMode(mode,first){
@@ -4301,7 +4301,7 @@
           }
         }
         src.lastSyncAt=Date.now();
-        startSourceJob(src,'智能归档',steps,{archive:true,update:refreshArchive,finish:job=>{
+        startSourceJob(src,'整理与提炼',steps,{archive:true,update:refreshArchive,finish:job=>{
           if(job.total>2)a.message+=' 已完成自动提炼。';
         }});
         draw();
@@ -4314,20 +4314,39 @@
         const cancelled=job?.status==='cancelled';
         const stopping=job?.status==='cancelling';
         const paused=job?.status==='paused';
-        const status=r=>r.owner?'已归档':r.status;
-        const match=(r,t)=>t==='全部'||status(r)===t||(t==='重复文件'&&r.duplicate)||(t==='引用关联'&&(r.refs.length||r.status==='独立挂载'));
+        const status=r=>r.owner?'已归属':r.status;
+        const PRIMARY_VIEWS=['待确认归属','建议归属','已归属'];
+        const MORE_VIEWS=['持续观察','重复文件','引用关联','异常','已舍弃'];
+        const match=(r,t)=>t==='待确认归属'?status(r)==='待确认'
+          :t==='建议归属'?['匹配已有','建议新建'].includes(status(r))
+          :t==='已归属'?status(r)==='已归属'
+          :t==='持续观察'?status(r)==='持续观察'
+          :t==='重复文件'?!!r.duplicate
+          :t==='引用关联'?(r.refs.length||r.status==='独立挂载')
+          :t==='异常'?r.status==='异常'
+          :t==='已舍弃'?r.status==='已舍弃'
+          :true;
         const filtered=a.files.filter(r=>(!a.folder||r.path.startsWith(a.folder+'/'))&&[r.path,r.reason,names[r.owner||r.target]].join(' ').includes(a.search));
         const shown=filtered.filter(r=>match(r,a.filter));
-        const groups=[...new Set(shown.map(r=>status(r)+'|'+(r.owner||r.target||(r.mature?'mature':''))))].map(k=>shown.filter(r=>status(r)+'|'+(r.owner||r.target||(r.mature?'mature':''))===k));
+        const dirKey=p=>p.replace(/\\/g,'/').split('/')[0]&&p.includes('/')?p.replace(/\\/g,'/').split('/')[0]:'';
+        const dirGroups=[...new Set(shown.map(r=>dirKey(r.path)))].map(dir=>({dir,rows:shown.filter(r=>dirKey(r.path)===dir)}))
+          .sort((x,y)=>(x.dir==='')?-1:(y.dir==='')?1:x.dir.localeCompare(y.dir,'zh-CN'));
+        const groups=a.filter==='待确认归属'?dirGroups.map(g=>g.rows)
+          :[...new Set(shown.map(r=>status(r)+'|'+(r.owner||r.target||(r.mature?'mature':''))))].map(k=>shown.filter(r=>status(r)+'|'+(r.owner||r.target||(r.mature?'mature':''))===k));
         const refs=a.mode==='仅引用';
         const targets=refs?Object.fromEntries(STATE.projects.filter(p=>p.productId&&list.every(r=>r.owner==='product:'+p.productId&&!r.refs.includes('project:'+p.id))).map(p=>['project:'+p.id,p.name])):names;
         const pane=a.pane;
         const folders=[...new Set(a.files.flatMap(r=>r.path.split('/').slice(0,-1).map((_,i,parts)=>parts.slice(0,i+1).join('/'))))];
+        const counts={pending:filtered.filter(r=>match(r,'待确认归属')).length,
+          pendingDirs:new Set(filtered.filter(r=>match(r,'待确认归属')).map(r=>dirKey(r.path))).size,
+          suggested:filtered.filter(r=>match(r,'建议归属')&&r.status==='匹配已有'&&r.target&&r.target!=='personal').length,
+          filed:filtered.filter(r=>match(r,'已归属')).length};
+        const viewBtn=(t,inMore)=>`<button data-afilter="${t}" class="rtag ${a.filter===t?'active':''}">${t} ${filtered.filter(r=>match(r,t)).length}</button>`;
         let html=`<div id="archiveDemo" class="between wrap">
-          <div class="seg">${['归档建议','设置','记录'].map(t=>`<button data-apane="${t}" class="${pane===t?'active':''}">${t}</button>`).join('')}</div>
+          <div class="seg">${['归属与提炼','设置','记录'].map(t=>`<button data-apane="${t}" class="${pane===t?'active':''}">${t}</button>`).join('')}</div>
           <button class="btn-ghost" id="arcMin">⌄ 收起</button></div>`;
         if(busy){
-          const phase=job.label==='智能归档' && job.current<2 ? (job.current?'正在核对已有空间':'正在编目') : '正在提炼已归档资料';
+          const phase=job.label==='整理与提炼' && job.current<2 ? (job.current?'正在核对已有空间':'正在编目') : '正在提炼已归属资料';
           html+=`<div class="notice brand stack">
             <div class="between wrap">
               <strong role="status">${stopping?'取消中…':paused?'已暂停':phase} · ${job.current}/${job.total}</strong>
@@ -4338,7 +4357,7 @@
             </div>
             <div class="mini-bar"><i style="width:${Math.round(job.current/job.total*100)}%"></i></div>
             <span>${job.logs.at(-1)||'正在准备资料…'}</span>
-            <span class="ct-sub">暂停后可继续。取消会放弃本轮剩余任务，已完成的编目、归档、空间和知识均保留。</span>
+            <span class="ct-sub">暂停后可继续。取消会放弃本轮剩余任务，已完成的编目、归属、空间和知识均保留。</span>
           </div>`;
         }else {
           if(a.message)html+=`<div role="status" class="notice ${cancelled?'':'brand'}">${esc(a.message)}</div>`;
@@ -4347,25 +4366,39 @@
             html+=`<b>本目录的处理策略</b>${policyHtml(a.form)}
               <button class="btn-primary" id="arcSave">保存设置</button>
               <b>跨目录共享别名</b>${Object.keys(aliases).map(alias=>`<div class="between">${esc(alias)}　${names[aliases[alias]]}<button class="btn-ghost" data-forget="${esc(alias)}">移除</button></div>`).join('')||'在「指定空间」中记住简称，供后续匹配。'}`;
-          }else if(pane==='记录')html+=`<div class="notice">撤销恢复原归属及知识记录，保留新建空间。</div>${a.history.map((h,i)=>`<div class="between">${h.time} · ${esc(h.message)} ${!i?'<button class="btn-ghost" id="arcUndo">撤销上次归档</button>':''}</div>`).join('')||'暂无归档记录'}`;
+          }else if(pane==='记录')html+=`<div class="notice">撤销恢复原归属及知识记录，保留新建空间。</div>${a.history.map((h,i)=>`<div class="between">${h.time} · ${esc(h.message)} ${!i?'<button class="btn-ghost" id="arcUndo">撤销上次归属</button>':''}</div>`).join('')||'暂无归属记录'}`;
           else if(cancelled&&!a.indexed&&!a.files.some(r=>r.owner))html+='<div class="between"><span>本轮归属识别尚未完成，可重新扫描。</span><button class="btn-ghost" id="arcScan">重新扫描</button></div>';
-          else html+=`<div class="between"><span>${a.files.length} 份资料 · ${a.files.filter(eligible).length} 份关键文档 · ${a.files.filter(r=>/\.pptx?$/i.test(r.path)).length} 份 PPT · ${model()}</span>
-            <button class="btn-ghost btn-sm" id="arcScan">重新扫描</button></div>
+          else {
+            html+=`<div class="notice brand" style="gap:6px"><span>第 1 步：按目录确认归属或舍弃无用目录 → 第 2 步：对已归属的关键文档提炼知识</span>
+              <span class="ct-sub">高置信建议 ${counts.suggested} 份 · 待确认归属 ${counts.pending} 份（分布在 ${counts.pendingDirs} 个子目录）· 已归属 ${counts.filed} 份</span></div>
+            <div class="between"><span>${a.files.length} 份资料 · ${a.files.filter(eligible).length} 份关键文档 · ${a.files.filter(r=>/\.pptx?$/i.test(r.path)).length} 份 PPT · ${model()}</span>
+              <button class="btn-ghost btn-sm" id="arcScan">重新扫描</button></div>
             <div class="grid-2"><input class="inp" value="${esc(a.search)}" id="arcSearch" placeholder="搜索文件、空间、依据，按回车筛选">
               <select class="sel" id="arcFolder"><option value="">全部子目录</option>${opts(Object.fromEntries(folders.map(f=>[f,f])),a.folder)}</select></div>
-            <div class="row wrap">${['全部','匹配已有','建议新建','持续观察','待确认','已归档','引用关联','重复文件','异常'].map(t=>`<button data-afilter="${t}" class="rtag ${t===a.filter?'active':''}">${t} ${filtered.filter(r=>match(r,t)).length}</button>`).join('')}</div>
+            <div class="between wrap"><div class="row wrap">${PRIMARY_VIEWS.map(t=>viewBtn(t,false)).join('')}</div>
+              <span style="position:relative"><button class="btn-ghost btn-xs" id="arcMore">更多状态 ▾</button>
+              <span id="arcMoreList" class="row wrap" style="display:${MORE_VIEWS.includes(a.filter)?'inline-flex':'none'};position:absolute;right:0;top:130%;z-index:20;background:var(--panel,#fff);border:1px solid var(--line,#dde);border-radius:8px;padding:6px;box-shadow:0 8px 24px rgba(0,0,0,.12)">${MORE_VIEWS.map(t=>viewBtn(t,true)).join('')}</span></span></div>
             <div class="arc-split"><div class="stack">
-            <div class="row"><button class="btn-ghost btn-xs" id="arcAll">全选当前筛选</button><button class="btn-ghost btn-xs" id="arcClear">清空</button></div>
+            <div class="row">${a.filter==='建议归属'&&counts.suggested?`<button class="btn-primary btn-xs" id="arcAdopt">⚡ 一键采纳高置信建议 ${counts.suggested}</button>`:''}
+              <button class="btn-ghost btn-xs" id="arcAll">全选当前视图</button>${a.filter==='待确认归属'?'<button class="btn-ghost btn-xs" id="arcDismissSel">批量舍弃</button>':''}<button class="btn-ghost btn-xs" id="arcClear">清空</button></div>
             ${groups.map((files,i)=>{
-              const r=files[0], title=names[r.owner||r.target]||(r.mature?'华东制造 · 仓储升级':'')||({'建议新建':'B 项目二期 · 交付实施','持续观察':'华南门店调研','独立挂载':'由子目录管理','异常':'无法解析'})[r.status]||'未确定空间';
+              const r=files[0], isDir=a.filter==='待确认归属';
+              const dir=isDir?dirKey(r.path):'';
+              const title=isDir?(dir?dir+'/':'根目录散落文件')+' · '+files.length+' 份':names[r.owner||r.target]||(r.mature?'华东制造 · 仓储升级':'')||({'建议新建':'B 项目二期 · 交付实施','持续观察':'华南门店调研','独立挂载':'由子目录管理','异常':'无法解析'})[r.status]||'未确定空间';
+              const rep=files[0];
               return `<section class="sub-panel"><div class="row wrap">
                 <input type="checkbox" aria-label="选择整组" data-ag="${i}" ${files.every(f=>a.selected.includes(f.id))?'checked':''} ${eligible(r)?'':'disabled'}>
-                <strong>${title} · ${files.length} 份</strong><span class="badge brand">${status(r)}</span>
-                ${eligible(r)?`<button class="btn-ghost btn-xs" data-aedit="${i}">${['建议新建','持续观察'].includes(status(r))?'预览档案':'调整归属'}</button>`:r.status==='异常'?'<button class="btn-ghost btn-xs" id="arcRetry">模拟解锁后重试</button>':''}
+                <strong>${title}</strong>${isDir?'':`<span class="badge brand">${status(r)}</span>`}
+                ${isDir?`<span class="ct-sub">关键 ${files.filter(f=>f.path&&eligible(f)).length} 份 · 如 ${esc(rep.path.split('/').pop())}</span>
+                  <button class="btn-ghost btn-xs" data-aedit="${i}">指定归属</button>
+                  <button class="btn-ghost btn-xs" data-adismiss="${i}">舍弃</button>`
+                  :eligible(r)?`<button class="btn-ghost btn-xs" data-aedit="${i}">${['建议新建','持续观察'].includes(status(r))?'预览档案':'调整归属'}</button>`
+                  :r.status==='异常'?'<button class="btn-ghost btn-xs" id="arcRetry">模拟解锁后重试</button>':''}
               </div>${files.map(f=>`<div class="row">
                 <input type="checkbox" aria-label="选择 ${f.path}" data-af="${f.id}" ${a.selected.includes(f.id)?'checked':''} ${eligible(f)?'':'disabled'}>
                 <details><summary>${f.path} ${f.locked?' · 已锁定':''}</summary>
-                  <span class="ct-sub">判断依据　${f.reason} ${f.refs.length?' · 被引用于 '+f.refs.map(t=>names[t]).join('、'):''}</span></details></div>`).join('')}</section>`;
+                  <span class="ct-sub">判断依据　${f.reason} ${f.refs.length?' · 被引用于 '+f.refs.map(t=>names[t]).join('、'):''}</span></details>
+                ${a.filter==='已舍弃'?'<button class="btn-ghost btn-xs" data-arestore="'+f.id+'">恢复</button>':''}</div>`).join('')}</section>`;
             }).join('')||'没有匹配资料'}</div>
             <aside class="sub-panel stack"><strong>批量处理 · ${list.length} 份</strong>
               ${list.length?`<div class="row wrap">${['各自归档','指定空间','新建空间','仅引用'].map(t=>`<button class="rtag ${a.mode===t?'active':''}" data-amode="${t}">${t}</button>`).join('')}</div>
@@ -4377,22 +4410,33 @@
                   ${d.line==='交付实施'?`<label>承接售前项目<select class="sel" data-ad="handoffId"><option value="">暂无依据</option>${opts(Object.fromEntries(STATE.projects.filter(p=>p.line==='售前').map(p=>[p.id,p.name])),d.handoffId)}</select></label>`:''}
                   ${Object.entries({client:'客户',scope:'范围',status:'状态',risks:'风险'}).map(([k,label])=>`<label>${label}<input class="inp" data-ad="${k}" value="${esc(d[k])}"></label>`).join('')}`:
                   `<select id="arcTarget" class="sel"><option value="">选择目标空间</option>${opts(targets,a.destination)}</select>
-                  ${refs?'限已归档的产品标准资料，仅关联同产品项目。':`<label>空间别名（可选）<input class="inp" id="arcAlias" value="${esc(a.alias)}"></label>`}`}
+                  ${refs?'限已归属的产品标准资料，仅关联同产品项目。':`<label>空间别名（可选）<input class="inp" id="arcAlias" value="${esc(a.alias)}"></label>`}`}
               ${refs?'':`<select id="arcLock" class="sel">${opts({'':'保持锁定状态',lock:'锁定归属',unlock:'解除锁定'},a.lock)}</select>`}
-              <p class="ct-sub">判断依据 · ${list[0].reason}</p>`:'选中整组资料或单份文件，可指定归属、拆分或合并到同一空间。'}
+              <p class="ct-sub">判断依据 · ${list[0].reason}</p>`:'勾选左侧目录或分组，可批量指定归属空间、舍弃无用目录，或直接确认并提炼知识卡片。'}
             </aside></div>`;
+          }
         }
-        openModal('模拟归档','AI 智能归档 · '+src.name,html,`<span class="ct-sub">本页模拟 · 文件不移动 · 未确定归属不入库</span>
-          ${!busy&&pane==='归档建议'&&(!cancelled||a.indexed||a.files.some(r=>r.owner))?`<div class="row"><button class="btn-ghost" id="arcApply" ${list.length?'':'disabled'}>${refs?'确认引用':'仅确认归档'}</button>
-          ${refs?'':`<button class="btn-primary" id="arcExtract" ${list.length?'':'disabled'}>确认归档并提炼</button>`}</div>`:''}`);
+        openModal('整理与提炼','整理与提炼 · '+src.name,html,`<span class="ct-sub">本页模拟 · 文件不移动 · 未确定归属不入库</span>
+          ${!busy&&pane==='归属与提炼'&&(!cancelled||a.indexed||a.files.some(r=>r.owner))?`<div class="row"><button class="btn-ghost" id="arcApply" ${list.length?'':'disabled'}>${refs?'确认引用':'仅确认归属'}</button>
+          ${refs?'':`<button class="btn-primary" id="arcExtract" ${list.length?'':'disabled'}>确认并提炼知识</button>`}</div>`:''}`);
         const bind=(key,fn)=>{const el=$('#'+key);if(el)el.onclick=fn;};
         const all=(attr,fn)=>$$('['+attr+']').forEach(el=>el.onclick=()=>fn(el.getAttribute(attr),el));
         const toggle=(items,on)=>{const ids=items.filter(eligible).map(r=>r.id);a.selected=on?[...new Set([...a.selected,...ids])]:a.selected.filter(id=>!ids.includes(id));draw();};
+        const dismiss=(items)=>{const rows=items.filter(r=>eligible(r)&&!r.owner);if(!rows.length)return showToast('请先选择未归属的资料');rows.forEach(r=>r.status='已舍弃');a.message='已舍弃 '+rows.length+' 份资料，后续扫描不再提示（可在 更多状态 → 已舍弃 恢复）';reset();draw();};
+        const restore=(id)=>{const row=a.files.find(r=>r.id===id);if(!row)return;row.status='待确认';a.message='已恢复 '+row.path.split('/').pop()+'，重新进入待确认归属';draw();};
         bind('arcMin',()=>{a.minimized=true;closeModal();renderJobWidget()});
         bind('arcPause',()=>job.pause());
         bind('arcCancel',()=>job.cancel());
         bind('arcScan',scanFiles);
+        bind('arcMore',()=>{const box=$('#arcMoreList');if(box)box.style.display=box.style.display==='none'?'inline-flex':'none'});
         bind('arcRetry',()=>{const row=a.files.find(r=>r.status==='异常');row.status='待确认';row.reason='已模拟本地转换，请指定归属';draw()});
+        bind('arcAdopt',()=>{
+          const hits=filtered.filter(r=>r.status==='匹配已有'&&!r.owner&&r.target&&r.target!=='personal'&&eligible(r));
+          if(!hits.length)return;
+          reset();setMode('各自归档');
+          if(commit(hits,false,true))draw();
+        });
+        bind('arcDismissSel',()=>dismiss(a.files.filter(r=>a.selected.includes(r.id))));
         bind('arcAll',()=>{a.selected=shown.filter(eligible).map(r=>r.id);draw()});
         bind('arcClear',()=>{reset();draw()});
         bind('arcSave',()=>{src.options=a.options=a.form;a.message='已保存设置，下次扫描生效';draw()});
@@ -4402,6 +4446,8 @@
         all('data-amode',key=>{setMode(key,list[0]);draw()});
         all('data-ag',(key,el)=>toggle(groups[key],el.checked));
         all('data-af',(key,el)=>toggle(a.files.filter(r=>r.id===key),el.checked));
+        all('data-adismiss',(key)=>dismiss(groups[key]));
+        all('data-arestore',(key)=>restore(key));
         all('data-forget',key=>{delete aliases[key];draw()});
         all('data-aedit',key=>{
           const group=groups[key];a.selected=group.map(r=>r.id);
@@ -4510,13 +4556,13 @@
               <select class="sel" id="fsWatch"><option value="realtime">实时监听变更（chokidar）</option><option value="manual">仅手动触发</option></select>
             </label>
           </div>
-          ${tier==='mixed'?`<div class="sub-panel"><b>智能归档策略</b>${policyHtml(options)}</div>`:'<label class="switch"><input type="checkbox" data-arc-cfg="pptOcr" '+(options.pptOcr?'checked':'')+'> 识别 PPT 图片文字</label>'}
+          ${tier==='mixed'?`<div class="sub-panel"><b>整理与提炼策略</b>${policyHtml(options)}</div>`:'<label class="switch"><input type="checkbox" data-arc-cfg="pptOcr" '+(options.pptOcr?'checked':'')+'> 识别 PPT 图片文字</label>'}
           <span class="ct-sub">旧版 .ppt 通过本地 LibreOffice 转换。图片识别使用系统工具或本机 Tesseract。</span>
       <label class="switch"><input type="checkbox" id="fsSkipArchived" ${skipArchived?'checked':''}/> 跳过归档目录</label><span class="ct-sub">按目录名识别归档，预览、扫描和监听共用；不删除原文件或知识卡片。</span>
           <div id="fsProgress" role="status"></div>
         `, `
           <span class="ct-sub">本页使用模拟资料，原件不移动。</span>
-          <div class="row"><button class="btn-ghost" id="mCan">关闭</button><button class="btn-ghost" id="fsPreview">预览目录</button><button class="btn-primary" id="mOk">${tier==='mixed'?'挂载并智能归档 →':'挂载目录并进入整理与提炼 →'}</button></div>
+          <div class="row"><button class="btn-ghost" id="mCan">关闭</button><button class="btn-ghost" id="fsPreview">预览目录</button><button class="btn-primary" id="mOk">${tier==='mixed'?'挂载并开始整理 →':'挂载目录并进入整理与提炼 →'}</button></div>
         `);
         bindPolicies(options);
         $('#fsTier').addEventListener('change', e => { tier = e.target.value; pickedPath = $('#fsPath').value; folderName = $('#fsName').value; draw(); });

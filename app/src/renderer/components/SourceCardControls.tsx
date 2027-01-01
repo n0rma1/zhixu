@@ -3,6 +3,7 @@ import { MoreHorizontal, RefreshCw, Trash2, Unlink } from 'lucide-react'
 import { autoSyncLabel, formatLastSync, unbindToMixedLabel } from '@shared/source-actions'
 import type { DataSource } from '@shared/types/domain'
 import { FloatingMenu } from './FloatingMenu'
+import { isActive, useSourceJobs } from '../stores/sourceJobs'
 import { useAppStore } from '../stores/appStore'
 
 /**
@@ -64,7 +65,7 @@ export const SourceMoreMenu: React.FC<{
               role="menuitem"
               className="source-more-item"
               disabled={running}
-              title="保留原文件与已有知识卡片归属，切换到智能归档工作台"
+              title="保留原文件与已有知识卡片归属，切换到「整理与提炼」混合目录视图"
               onClick={() => {
                 setOpen(false)
                 setModal({ type: 'unbindToMixed', sourceId: source.id })
@@ -99,15 +100,18 @@ export const SourceSyncStatus: React.FC<{
   onResync: () => void
 }> = ({ source, onResync }) => {
   const [syncing, setSyncing] = useState(false)
+  // 本地 0-Token 静默扫描不进右下角队列：只在卡片状态行展示「正在扫描…」。
+  const silentJob = useSourceJobs(s => s.silent.find(j => isActive(j) && j.sourceId === source.id))
+  const scanning = syncing || !!silentJob
   return (
     <div className="row gap6" style={{ alignItems: 'center' }}>
       <span className="subtle">
-        {autoSyncLabel(source.watchMode)} · {formatLastSync(source.lastSyncAt)}
+        {autoSyncLabel(source.watchMode)} · {scanning ? '正在扫描…' : formatLastSync(source.lastSyncAt)}
       </span>
       <button
         type="button"
         className="kb-sync-refresh"
-        disabled={syncing}
+        disabled={scanning}
         title="立即增量扫描（本地编目，0 Token）"
         onClick={async () => {
           setSyncing(true)
@@ -118,7 +122,7 @@ export const SourceSyncStatus: React.FC<{
           }
         }}
       >
-        <RefreshCw size={11} className={syncing ? 'spin' : ''} />
+        <RefreshCw size={11} className={scanning ? 'spin' : ''} />
       </button>
     </div>
   )

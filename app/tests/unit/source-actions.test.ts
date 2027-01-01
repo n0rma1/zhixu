@@ -38,8 +38,8 @@ describe('目录卡片操作区文案助手', () => {
     )
   })
 
-  it('按目录类型给出唯一主按钮文案', () => {
-    expect(sourcePrimaryAction({ mixed: true }).label).toBe('智能归档工作台')
+  it('目录类型不再区分，主按钮统一为「整理与提炼」（入口心智统一）', () => {
+    expect(sourcePrimaryAction({ mixed: true }).label).toBe('整理与提炼')
     expect(sourcePrimaryAction({ mixed: false }).label).toBe('整理与提炼')
     expect(sourcePrimaryAction({}).label).toBe('整理与提炼')
   })

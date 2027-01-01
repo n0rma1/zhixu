@@ -272,7 +272,7 @@ export const KbPage: React.FC = () => {
     else void syncSource(s.id)
   }
 
-  // ⋯ 菜单里的「立即重新扫描」：混合目录打开智能归档工作台执行扫描（尊重归档设置）。
+  // ⋯ 菜单里的「立即重新扫描」：混合目录打开整理与提炼执行扫描（尊重目录设置）。
   const menuResync = (s: DataSource) => {
     if (s.mixed) useArchive.getState().open(s.id, { action: 'scan' })
     else void syncSource(s.id)
@@ -454,7 +454,7 @@ export const KbPage: React.FC = () => {
                     ? useArchive.getState().open(s.id)
                     : setModal({ type: 'curateSource', sourceId: s.id }))}
                 >
-                  <Sparkles size={13} /> {s.mixed ? '智能归档工作台' : '整理与提炼'}
+                  <Sparkles size={13} /> 整理与提炼
                 </button>
                 <SourceMoreMenu
                   source={s}

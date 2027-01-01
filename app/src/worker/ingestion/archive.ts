@@ -3,6 +3,7 @@ import path from 'node:path'
 import type Database from 'better-sqlite3'
 import { z } from 'zod'
 import type { ArchiveReport, ArchiveRow, ArchiveSettings, Assignment, DiscoveryFile, SpaceDraft, Suggestion } from '../../shared/archive'
+import { dirKey } from '../../shared/archive-desk'
 import { DEFAULT_STAGES_BY_LINE } from '../../shared/constants/playbooks'
 import { scopeOf } from '../../shared/knowledge-library'
 import { WorkLineSchema } from '../../shared/schemas'
@@ -40,6 +41,8 @@ const action = z.discriminatedUnion('action', [
   z.object({ action:z.literal('undo'), id:text }),
   z.object({ action:z.literal('settings'), settings:settingsSchema }),
   z.object({ action:z.literal('forget'), alias:text }),
+  // 批量舍弃 / 恢复：仅改写建议状态，不动归属与原件。
+  z.object({ action:z.literal('dismiss'), ids:z.array(text).min(1), restore:z.boolean().optional() }),
   z.object({ action:z.literal('apply'), rows:z.array(assignment).min(1), extract:z.boolean() })
 ])
 type Config = { settings:string; paused:number; warning:string|null; message:string|null; pending:string; evidence:string }
@@ -82,7 +85,7 @@ export class ArchiveService {
 
   private config(id:string) {
     const row = this.db.prepare('SELECT * FROM archive_sources WHERE source_id=?').get(id) as Config | undefined
-    if (!row) throw new Error('未开启智能归档')
+    if (!row) throw new Error('该目录尚未开启整理与提炼')
     return row
   }
 
@@ -162,6 +165,14 @@ export class ArchiveService {
     })
     const config = this.config(id)
     const previous = this.routes(id)
+    // 已舍弃目录规则：扫描前收集全部舍弃建议的首层目录前缀，
+    // 之后落入这些目录的新文件自动沿用舍弃，不再作为待确认复现。
+    const dismissedDirs = new Set<string>()
+    for (const route of previous.values()) {
+      if (route.owner || route.external) continue
+      const prior: Suggestion | null = route.suggestion ? JSON.parse(route.suggestion) : null
+      if (prior?.kind === 'dismissed') dismissedDirs.add(prior.dir || '')
+    }
     const files = this.files(source)
     const roots = this.repos.kb.listSources().filter(s => s.id !== id && targetRoot(s.rootPath).startsWith(targetRoot(source.rootPath)))
       .sort((a,b) => b.rootPath.length-a.rootPath.length)
@@ -176,8 +187,14 @@ export class ArchiveService {
         external.set(file.id,nested?.name || '项目引用')
         continue
       }
-      if (file.parseStatus !== 'parsed' || file.docRole === 'noise') continue
       const old = previous.get(file.id)
+      // 舍弃状态优先：已舍弃的文件不进入建议引擎（0-Token），也不会因重新扫描而复现。
+      const prior: Suggestion | null = old?.suggestion ? JSON.parse(old.suggestion) : null
+      if (old && !old.owner && prior?.kind === 'dismissed') {
+        suggestions.set(file.id, prior)
+        continue
+      }
+      if (file.parseStatus !== 'parsed' || file.docRole === 'noise') continue
       if (old?.locked && old.owner) {
         suggestions.set(file.id,{id:file.id,kind:'match',confidence:'high',target:old.owner,reasons:['沿用人工锁定的空间']})
         continue
@@ -213,7 +230,12 @@ export class ArchiveService {
       for (const f of files) {
         const old = previous.get(f.id)
         const other = external.get(f.id)
-        const suggestion = suggestions.get(f.id) || uncertain(f.id,other ? '独立挂载 · '+other : f.docReason || '未发现有效内容')
+        // 无路由的新文件若落在已舍弃目录前缀下，自动沿用整目录舍弃规则。
+        const inherited = !old && !other && dismissedDirs.has(dirKey(f.relPath))
+        const suggestion = inherited
+          ? { id:f.id, kind:'dismissed', confidence:'low', dir:dirKey(f.relPath),
+              reasons:['位于已舍弃的子目录 '+(dirKey(f.relPath) || '（根目录）')+'，自动沿用舍弃规则'] } as Suggestion
+          : suggestions.get(f.id) || uncertain(f.id,other ? '独立挂载 · '+other : f.docReason || '未发现有效内容')
         const issue = f.parseStatus !== 'parsed' ? f.docReason : null
         const changed = !!old && old.file_hash !== f.sha256
         const revision = !old || changed || !!old.external !== !!other ? genId('rev') : old.revision
@@ -263,6 +285,39 @@ export class ArchiveService {
     this.db.prepare('UPDATE archive_sources SET pending=? WHERE source_id=?').run(JSON.stringify([...queue.values()]),id)
   }
 
+  // 批量舍弃 / 恢复：只改写建议状态并生成新 revision，不动归属与原件。
+  // 舍弃记录首层目录前缀，后续扫描据此跳过这些文件并自动舍弃目录内新文件。
+  private dismiss(source:DataSource, ids:string[], restore:boolean) {
+    const id = source.id
+    const routes = this.routes(id)
+    const files = new Map(this.files(source).map(f=>[f.id,f]))
+    const unique = [...new Set(ids)]
+    this.db.transaction(() => {
+      let count = 0
+      for (const fileId of unique) {
+        const before = routes.get(fileId)
+        const f = files.get(fileId)
+        if (!f) throw new Error('文件归属或状态已经变化，请刷新后再试')
+        if (before?.owner) throw new Error('已归属的资料不能直接舍弃，请先撤销归属或改派')
+        const dir = dirKey(f.relPath)
+        const next:Suggestion = restore
+          ? { id:fileId, kind:'uncertain', confidence:'low', reasons:['已从已舍弃恢复，等待重新确认归属'] }
+          : { id:fileId, kind:'dismissed', confidence:'low', dir, reasons:['人工舍弃，不再建议归属'] }
+        if (before) {
+          this.db.prepare('UPDATE archive_files SET suggestion=?,revision=? WHERE file_id=?')
+            .run(JSON.stringify(next),genId('rev'),fileId)
+        } else {
+          // 尚未扫描建档的文件也允许直接舍弃（补建一条仅含建议的路由）。
+          this.db.prepare('INSERT INTO archive_files(file_id,file_hash,revision,owner,locked,refs,suggestion,external,issue) VALUES (?,?,?,NULL,0,"[]",?,0,NULL)')
+            .run(fileId,f.sha256,genId('rev'),JSON.stringify(next))
+        }
+        count++
+      }
+      const summary = restore ? '已恢复 '+count+' 份资料，重新进入待确认归属' : '已舍弃 '+count+' 份资料，后续扫描不再提示'
+      this.db.prepare('UPDATE archive_sources SET message=? WHERE source_id=?').run(summary,id)
+    })()
+  }
+
   private assign(source:DataSource, inputs:Assignment[], extract:boolean, automatic=false) {
     const id = source.id
     const byFile = new Map(this.files(source).map(f=>[f.id,f]))
@@ -280,6 +335,9 @@ export class ArchiveService {
         if (!f || !before || before.revision !== item.revision || before.external || f.parseStatus !== 'parsed' ||
             nested(id, f.absPath, f.relPath)) {
           throw new Error('文件归属或状态已经变化，请刷新后再试')
+        }
+        if (JSON.parse(before.suggestion || 'null')?.kind === 'dismissed') {
+          throw new Error('已舍弃的资料需先在「已舍弃」中恢复后再指定归属')
         }
         const stat = fs.statSync(f.absPath)
         if (stat.size !== f.fileSize || Math.floor(stat.mtimeMs) !== f.mtimeMs) throw new Error('原件已变化，请重新扫描后确认')
@@ -472,6 +530,8 @@ export class ArchiveService {
       this.db.prepare('DELETE FROM archive_aliases WHERE alias=?').run(op.alias)
     } else if (op.action === 'undo') {
       this.undo(id,op.id)
+    } else if (op.action === 'dismiss') {
+      this.dismiss(source,op.ids,op.restore === true)
     } else if (op.action === 'apply' && !op.extract) {
       this.assign(source,op.rows,false)
     } else {
@@ -504,7 +564,9 @@ export class ArchiveService {
         } finally {
           this.stops.delete(id)
         }
-      }, result => !!result.paused)
+      }, result => !!result.paused,
+      // 本地 0-Token 扫描（后台自动触发或关闭 AI）静默：事件照发但不进右下角任务队列。
+      { silent: localOnly || !settings.useAi })
     }
     this.changed()
     return this.list(source)

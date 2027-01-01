@@ -334,7 +334,7 @@ export class KnowledgeRepository {
       WHERE a.source_id=?`).get(file.id, file.sourceId) as { owner: string | null } | undefined
     if (!route) return
     if (!route.owner || productBoundary(this.listSources())(file.sourceId, file.absPath, file.relPath)) {
-      throw new Error('请在智能归档工作台确认当前版本的归属')
+      throw new Error('请在「整理与提炼」中确认当前版本的归属')
     }
     const stat = fs.statSync(file.absPath, { throwIfNoEntry: false })
     if (!stat || stat.size !== file.fileSize || Math.floor(stat.mtimeMs) !== file.mtimeMs) {

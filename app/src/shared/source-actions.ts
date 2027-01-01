@@ -40,7 +40,7 @@ export function formatLastSync(lastSyncAt: string | null, now: number = Date.now
   return `上次扫描：${new Date(ts).toLocaleDateString('zh-CN')}`
 }
 
-/** 目录卡片的主按钮与提示文案随 mixed 状态收敛（普通目录 / 混合目录对称）。 */
-export function sourcePrimaryAction(s: Pick<DataSource, 'mixed'>): { label: string } {
-  return s.mixed ? { label: '智能归档工作台' } : { label: '整理与提炼' }
+/** 目录卡片的主按钮统一为「整理与提炼」（普通目录 / 混合目录对称，入口心智统一）。 */
+export function sourcePrimaryAction(_s: Pick<DataSource, 'mixed'>): { label: string } {
+  return { label: '整理与提炼' }
 }

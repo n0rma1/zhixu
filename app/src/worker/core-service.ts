@@ -172,7 +172,10 @@ export class ZhixuCoreService {
         pptOnly: input.pptOnly === true,
         pptOcr: input.pptOcr === true,
         extractMode: input.extractMode === 'key_only' || input.extractMode === 'all' ? input.extractMode : 'catalog_only'
-      }))
+      }),
+    // 本地 0-Token 编目一律静默（挂载首扫 / 手动刷新 / 监听与定时兜底）：
+    // 不进右下角任务队列，仅由目录卡片的同步状态行呈现。
+    undefined, { silent: input.useLlm !== true })
     return { source: this.repos.kb.getSource(src.id)!, report }
   }
 
@@ -412,7 +415,7 @@ export class ZhixuCoreService {
       case IPC_CHANNELS.SOURCE_SYNC_NOW: {
         const src = this.repos.kb.getSource(String(p.id))
         if (!src) throw new Error('资料源不存在')
-        if (src.mixed) throw new Error('请在智能归档工作台刷新混合目录')
+        if (src.mixed) throw new Error('请在「整理与提炼」中刷新混合目录')
         return this.scanSource(src, p)
       }
       case IPC_CHANNELS.SOURCE_REMOVE:

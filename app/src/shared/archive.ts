@@ -14,12 +14,15 @@ export interface SpaceDraft {
 }
 export interface Suggestion {
   id:string
-  kind:'match'|'new'|'potential'|'uncertain'
+  /** dismissed = 人工舍弃：不再作为待确认建议复现，可在「已舍弃」中恢复。 */
+  kind:'match'|'new'|'potential'|'uncertain'|'dismissed'
   confidence:'high'|'medium'|'low'
   target?:string
   draft?:SpaceDraft
   reasons:string[]
   candidates?:string[]
+  /** 舍弃时的首层子目录前缀（'' 表示根目录），用于扫描时自动沿用整目录舍弃规则。 */
+  dir?:string
 }
 
 export interface ArchiveSettings {
@@ -69,3 +72,5 @@ export type ArchiveAction =
   | {action:'undo'; id:string}
   | {action:'settings'; settings:ArchiveSettings}
   | {action:'forget'; alias:string}
+  /** 批量舍弃 / 恢复（restore=true 时回到待确认归属）。 */
+  | {action:'dismiss'; ids:string[]; restore?:boolean}

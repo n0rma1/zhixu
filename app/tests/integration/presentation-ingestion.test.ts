@@ -150,8 +150,8 @@ it('requires archive assignment before mixed-source extraction', async () => {
   const {src} = setup()
   const mixed = { ...src, mixed: true }
   const model = vi.spyOn(service.gateway,'completeText')
-  await expect(syncDataSource(service.repos, service.gateway, mixed, {extractMode:'key_only',useLlm:true})).rejects.toThrow('智能归档')
-  await expect(curateSelectedFiles(service.repos, service.gateway, mixed, [])).rejects.toThrow('智能归档')
+  await expect(syncDataSource(service.repos, service.gateway, mixed, {extractMode:'key_only',useLlm:true})).rejects.toThrow('整理与提炼')
+  await expect(curateSelectedFiles(service.repos, service.gateway, mixed, [])).rejects.toThrow('整理与提炼')
   await expect(syncDataSource(service.repos, service.gateway, mixed, {extractMode:'catalog_only'})).resolves.toMatchObject({createdCards:0})
   expect(model).not.toHaveBeenCalled()
 })

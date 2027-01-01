@@ -15,8 +15,10 @@ export const FloatingMenu: React.FC<{
   onClose: () => void
   className?: string
   minWidth?: number
+  /** Defaults to 90 (above cards/dock/pills). Modal-hosted menus must raise it above the 1000 backdrop. */
+  zIndex?: number
   children: React.ReactNode
-}> = ({ anchorRef, open, onClose, className, minWidth = 200, children }) => {
+}> = ({ anchorRef, open, onClose, className, minWidth = 200, zIndex = 900, children }) => {
   const panelRef = useRef<HTMLDivElement>(null)
   const [placed, setPlaced] = useState<MenuPlacement | null>(null)
 
@@ -87,7 +89,7 @@ export const FloatingMenu: React.FC<{
         minWidth,
         // Hidden until measured so the first paint never flashes off-anchor.
         visibility: placed ? 'visible' : 'hidden',
-        zIndex: 900
+        zIndex
       }}
     >
       {children}

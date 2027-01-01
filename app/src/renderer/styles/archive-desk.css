@@ -11,6 +11,18 @@
 .ad-desk :is(button, summary, input[type=checkbox]):focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
 .ad-alert { max-height: 12vh; overflow-y: auto; margin: 8px 16px 0; }
 .ad-progress { padding: 8px 18px; color: var(--brand-text); background: var(--brand-soft); }
+.ad-banner { display: flex; flex-direction: column; gap: 3px; padding: 9px 12px; font-size: 12.5px;
+  background: var(--brand-soft); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.ad-more-wrap { position: relative; display: inline-flex; }
+.ad-more-menu { display: flex; flex-direction: column; min-width: 150px; padding: 5px; gap: 2px;
+  background: var(--surface-solid); border: 1px solid var(--border-strong); border-radius: 10px; box-shadow: var(--shadow-lg); }
+.ad-more-item { display: flex; justify-content: space-between; align-items: center; gap: 14px;
+  padding: 7px 11px; border-radius: 7px; font-size: 12.5px; text-align: left; }
+.ad-more-item:hover { background: var(--surface-2); }
+.ad-more-item.on { background: var(--brand-soft); color: var(--brand-text); font-weight: 600; }
+.ad-dir .ad-title { padding-block: 10px; }
+.ad-dir .ad-expand strong { display: inline-flex; align-items: center; gap: 5px; }
+.ad-dismissed { opacity: 0.82; }
 .ad-body { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; border: 0; }
 .ad-filters { padding: 12px 18px; border-bottom: 1px solid var(--border); }
 .ad-stats { color: var(--text-2); font-size: 12px; font-variant-numeric: tabular-nums; }

@@ -31,7 +31,7 @@ const labels = {
   card_extract: '知识提炼',
   folder_scan: '目录扫描',
   folder_preview: '目录预览',
-  archive_scan: '智能归档'
+  archive_scan: '整理与提炼'
 }
 const states = {
   running: '处理中', cancelling: '取消中', cancelled: '已取消',
@@ -59,7 +59,7 @@ function SourceQueue() {
     {source && modal.type !== 'archive' && <div className="job-pill with-actions">
       <button title={archive?.file} onClick={() => open(sourceId)}>
         {busy || archive && isActive(archive) ? <Loader2 className="spin" size={14}/> : <FolderSearch size={14}/>}
-        智能归档 · <span className="ellipsis">{source.name}</span> · {archiveLabel}<ChevronUp size={14}/>
+        整理与提炼 · <span className="ellipsis">{source.name}</span> · {archiveLabel}<ChevronUp size={14}/>
       </button>
       <CancelJobButton job={archive} />
       {!busy && report?.paused && (!archive || !isActive(archive)) &&

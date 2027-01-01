@@ -23,6 +23,8 @@ export function jobPercent(job: SourceJobProgress) {
 
 interface Jobs {
   jobs: SourceJob[]
+  /** 本地 0-Token 静默扫描：事件照收，但不进右下角任务队列（仅供卡片状态行/挂载弹窗使用）。 */
+  silent: SourceJob[]
   panelId: string
   update: (event: SourceJobProgress) => void
   cancel: (jobId: string) => Promise<void>
@@ -32,8 +34,20 @@ interface Jobs {
 
 export const useSourceJobs = create<Jobs>((set, get) => ({
   jobs: [],
+  silent: [],
   panelId: '',
   update(event) {
+    // Silent scans (local zero-token catalog) stay out of the visible queue:
+    // keep only live ones plus a few terminal records for modal/status display.
+    if (event.silent) {
+      set(({ silent }) => {
+        const previous = silent.find(j => j.jobId === event.jobId)
+        if (previous && !isActive(previous)) return {}
+        const rest = silent.filter(j => j.jobId !== event.jobId)
+        return { silent: [{ ...event, logs: [] }, ...rest.filter(isActive), ...rest.filter(j => !isActive(j)).slice(0, 3)].slice(0, 8) }
+      })
+      return
+    }
     set(({ jobs, panelId }) => {
       const previous = jobs.find(j => j.jobId === event.jobId)
       if (previous && !isActive(previous)) return {}
@@ -59,10 +73,11 @@ export const useSourceJobs = create<Jobs>((set, get) => ({
     })
   },
   async cancel(jobId) {
-    const job = get().jobs.find(j => j.jobId === jobId)
+    const job = [...get().jobs, ...get().silent].find(j => j.jobId === jobId)
     if (!job || !isActive(job) || isCancelling(job)) return
-    const pending = (requesting: boolean) => set(({ jobs }) => ({
-      jobs: jobs.map(j => j.jobId === jobId && isActive(j) ? { ...j, requesting } : j)
+    const pending = (requesting: boolean) => set(state => ({
+      jobs: state.jobs.map(j => j.jobId === jobId && isActive(j) ? { ...j, requesting } : j),
+      silent: state.silent.map(j => j.jobId === jobId && isActive(j) ? { ...j, requesting } : j)
     }))
     pending(true)
     const app = useAppStore.getState()
@@ -84,7 +99,8 @@ export const useSourceJobs = create<Jobs>((set, get) => ({
 }))
 
 export const useRunningJob = (sourceId?: string) =>
-  useSourceJobs(s => s.jobs.find(j => isActive(j) && j.sourceId === sourceId))
+  useSourceJobs(s => s.jobs.find(j => isActive(j) && j.sourceId === sourceId) ||
+    s.silent.find(j => isActive(j) && j.sourceId === sourceId))
 
 export function observeSourceJobs(onFinish: (job: SourceJobProgress, restored: boolean) => void) {
   // Subscribe before requesting the snapshot. A slow snapshot must never

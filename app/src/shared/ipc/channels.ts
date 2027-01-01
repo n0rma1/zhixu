@@ -25,6 +25,11 @@ export interface SourceJobProgress {
   total: number
   file: string
   startedAt: number
+  /**
+   * 本地 0-Token 扫描静默标记：事件照常发出（供卡片同步状态与弹窗刷新），
+   * 但渲染层不进入右下角任务队列，仅由卡片状态行的「正在扫描…」呈现。
+   */
+  silent?: boolean
 }
 
 /**

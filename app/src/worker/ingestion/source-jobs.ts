@@ -44,7 +44,9 @@ export class SourceJobs {
     jobType: JobType,
     source: { id: string; name: string; requestId?: string },
     task: (job: SourceJob) => Promise<T>,
-    paused?: (result: T) => boolean
+    paused?: (result: T) => boolean,
+    /** silent=true 标记本地 0-Token 扫描：事件照发，但渲染层不进右下角任务队列。 */
+    opts?: { silent?: boolean }
   ): Promise<T> {
     if (source.id && this.forSource(source.id)) throw new Error('该目录已有任务在执行，请等待结束或先取消')
     const controller = new AbortController()
@@ -53,7 +55,7 @@ export class SourceJobs {
     const progress: SourceJobProgress = {
       jobId, jobType, requestId: source.requestId, sourceId: source.id, name: source.name, current: 0, total: 0,
       file: jobType === 'card_extract' ? '准备提炼' : '正在读取目录',
-      status: 'running', startedAt: Date.now()
+      status: 'running', startedAt: Date.now(), silent: opts?.silent === true || undefined
     }
     const job = { progress, controller }
     this.running.set(jobId, job)

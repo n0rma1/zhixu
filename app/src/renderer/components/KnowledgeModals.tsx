@@ -116,24 +116,29 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
 
   useEffect(() => {
     void loadFiles()
-    // Include jobs started elsewhere or restored after reloading the window.
-    return useSourceJobs.subscribe(({ jobs }, previous) => {
-      const ended = jobs.find(j => j.sourceId === sourceId && ['cancelled', 'failed', 'done'].includes(j.status))
-      if (ended && !previous.jobs.includes(ended)) void loadFiles()
+    // Include jobs started elsewhere or restored after reloading the window
+    // (silent 0-token scans included — they never appear in the visible queue).
+    return useSourceJobs.subscribe(({ jobs, silent }, previous) => {
+      const ended = [...jobs, ...silent].find(j =>
+        j.sourceId === sourceId && ['cancelled', 'failed', 'done'].includes(j.status))
+      if (ended && ![...previous.jobs, ...previous.silent].includes(ended)) void loadFiles()
     })
   }, [sourceId])
 
-  // 打开弹窗时先静默做一次 0 Token 本地增量编目（强制 useLlm:false，绝不静默调用大模型），
-  // 若目录有新变更，folder_scan 任务结束后上方的订阅会自动刷新文件清单。
+  // 打开弹窗时先静默做一次 0 Token 本地增量编目（强制 useLlm:false，绝不静默调用大模型）。
+  // 静默扫描不进任务队列，结束后在这里直接刷新文件清单（不再依赖队列订阅）。
   useEffect(() => {
-    if (useSourceJobs.getState().jobs.some(j => j.sourceId === sourceId && isActive(j))) return
+    const jobs = useSourceJobs.getState()
+    if ([...jobs.jobs, ...jobs.silent].some(j => j.sourceId === sourceId && isActive(j))) return
     let cancelled = false
     setPresyncing(true)
     window.zhixu
       .invoke(IPC_CHANNELS.SOURCE_SYNC_NOW, { id: sourceId, extractMode: 'catalog_only', useLlm: false })
       .catch(() => {})
       .finally(() => {
-        if (!cancelled) setPresyncing(false)
+        if (cancelled) return
+        setPresyncing(false)
+        void loadFiles()
       })
     return () => {
       cancelled = true
@@ -423,7 +428,7 @@ const UnbindToMixedModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
 
   const confirm = () => {
     setConfirming(true)
-    toast('已解绑原空间，正在切换为混合目录的智能归档工作台…')
+    toast('已解绑原空间，正在切换为混合目录的「整理与提炼」视图…')
     useArchive.getState().open(sourceId, { action: 'enable', useAi: false })
   }
 
@@ -445,7 +450,7 @@ const UnbindToMixedModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
               不会移动或修改磁盘上的任何原文件；已有知识卡片保持原有空间归属不变，历史交付物引用快照保持完好。
             </li>
             <li>
-              转换后目录入口变为「智能归档工作台」：新文件将按内容自动初筛分流到项目 / 产品 / 个人空间并给出归档建议（首次分析仅用本机规则，可在归档设置中启用模型）。
+              转换后目录入口变为「整理与提炼」：新文件将按目录分组给出归属或舍弃建议，确认归属后即可提炼知识卡片（首次分析仅用本机规则，可在设置中启用模型）。
             </li>
             <li>
               当前版本暂不支持一键切回单一空间绑定；如需恢复，可在「⋯」更多菜单中移除挂载后重新按原空间类型挂载目录。
@@ -457,7 +462,7 @@ const UnbindToMixedModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
             取消
           </button>
           <button className="btn solid" disabled={confirming} onClick={confirm}>
-            <Unlink size={14} /> {confirming ? '正在切换…' : '确认解绑并进入智能归档工作台'}
+            <Unlink size={14} /> {confirming ? '正在切换…' : '确认解绑并进入「整理与提炼」'}
           </button>
         </div>
       </div>

@@ -563,7 +563,7 @@ export async function syncDataSource(
   signal?.throwIfAborted()
   const startedAt = Date.now()
   const extractMode = opts?.extractMode ?? 'catalog_only'
-  if (source.mixed && extractMode !== 'catalog_only') throw new Error('混合目录须先通过智能归档确认资料归属，再提炼知识')
+  if (source.mixed && extractMode !== 'catalog_only') throw new Error('混合目录须先通过整理与提炼确认资料归属，再提炼知识')
   const excluded = buildIgnoreFilter(source.excludeRules, source.skipArchived)
   const { entries: scanned } = await walkDirectory(
     source.rootPath,
@@ -873,7 +873,7 @@ export async function curateSelectedFiles(
 ): Promise<CurateReport> {
   const signal = opts?.signal
   signal?.throwIfAborted()
-  if (source.mixed) throw new Error('混合目录须先通过智能归档确认资料归属，再提炼知识')
+  if (source.mixed) throw new Error('混合目录须先通过整理与提炼确认资料归属，再提炼知识')
   const allFiles = repos.kb.getRawFilesBySource(source.id)
   const targetSet = new Set(rawFileIds)
   const excluded = buildIgnoreFilter(source.excludeRules, source.skipArchived)

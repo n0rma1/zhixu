@@ -80,7 +80,8 @@ export const App: React.FC = () => {
       }),
       observeSourceJobs((job, restored) => {
         if (job.jobType === 'folder_preview') return
-        if (restored || job.status === 'cancelled' || job.status === 'failed') void bootstrap()
+        // 静默的本地 0-Token 扫描完成后静默刷新（更新卡片「上次扫描」与编目结果）。
+        if (restored || job.status === 'cancelled' || job.status === 'failed' || job.silent) void bootstrap()
         if (job.jobType === 'archive_scan') {
           const archive = useArchive.getState()
           if (!archive.busy && archive.sourceId === job.sourceId) {
