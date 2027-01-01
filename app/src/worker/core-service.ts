@@ -459,7 +459,15 @@ export class ZhixuCoreService {
           ? (p.ids as unknown[]).filter((x): x is string => typeof x === 'string').slice(0, CLASSIFY_BATCH_SIZE)
           : []
         if (!ids.length) throw new Error('请选择需要重新分类的文档')
-        return { proposals: await classifyDocBatch(this.repos, this.gateway, ids) }
+        const batchIndex = typeof p.batchIndex === 'number' ? p.batchIndex : -1
+        const result = await classifyDocBatch(this.repos, this.gateway, ids, {
+          batchIndex,
+          // Live stage feed for the reclassification dialog: the renderer
+          // matches on batchIndex and renders prepare → model → parse.
+          onStage: (stage, info) =>
+            this.emitEvent(IPC_EVENTS.DOC_CLASSIFY_PROGRESS, { stage, batchIndex, ...info })
+        })
+        return { proposals: result.proposals, providerName: result.providerName }
       }
       case IPC_CHANNELS.KB_CLASSIFY_DOCS_APPLY: {
         const rawItems = Array.isArray(p.items) ? (p.items as Array<Record<string, unknown>>) : []

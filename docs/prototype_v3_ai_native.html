@@ -254,14 +254,17 @@
     .btn-sm { height: 28px; padding: 0 10px; font-size: 11.5px; border-radius: 7px; }
     .btn-xs { height: 24px; padding: 0 8px; font-size: 11px; border-radius: 6px; }
 
-    /* 目录卡片 `⋯` 更多菜单 + 同步状态行（浅/暗主题通用，仅用主题变量） */
+    /* 目录卡片 `⋯` 更多菜单 + 同步状态行（浅/暗主题通用，仅用主题变量）。
+       与实现一致：菜单以 fixed 定位由 JS 按触发按钮实时摆放（Portal 式置顶——
+       层级高于卡片/悬浮组件、低于弹窗遮罩与抽屉），下方空间不足自动上翻。 */
     .src-more { position: relative; display: inline-flex; }
     .src-more-panel {
-      position: absolute; top: calc(100% + 6px); right: 0; min-width: 236px; padding: 6px;
+      position: fixed; min-width: 236px; padding: 6px;
       border-radius: 12px; background: var(--surface-solid); border: 1px solid var(--line);
       box-shadow: 0 18px 48px rgba(23, 26, 46, 0.16), 0 2px 8px rgba(23, 26, 46, 0.06);
-      z-index: 80; display: flex; flex-direction: column;
+      z-index: 76; display: flex; flex-direction: column;
     }
+    .src-more-panel.kd-more { min-width: 138px; }
     [data-theme="dark"] .src-more-panel { box-shadow: 0 22px 54px rgba(0, 0, 0, 0.5); }
     .src-more-item {
       display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 10px;
@@ -1430,6 +1433,33 @@
       return `${s.watchMode === 'realtime' ? '自动同步中' : s.watchMode === 'scheduled' ? '定时同步' : '手动触发'} · ${fmtLastSync(s.lastSyncAt, now)}`;
     }
     // `⋯` 更多菜单：点击外部 / Esc 自动收起，浅暗主题通用。
+    // Portal 式置顶（与实现一致）：fixed 定位按触发按钮 getBoundingClientRect 实时摆放，
+    // 右对齐并钳制在视口内；下方空间不足且上方更宽裕时自动上翻；层级低于弹窗遮罩。
+    function placeFloatMenu(panel, anchor) {
+      const r = anchor.getBoundingClientRect();
+      const w = panel.offsetWidth || 236, h = panel.offsetHeight || 120;
+      const vw = window.innerWidth, vh = window.innerHeight;
+      const M = 8, GAP = 6;
+      const left = Math.min(Math.max(r.right - w, M), Math.max(M, vw - w - M));
+      const spaceBelow = vh - r.bottom, spaceAbove = r.top;
+      let top = r.bottom + GAP;
+      if (spaceBelow < h + 16 && spaceAbove > spaceBelow) top = r.top - GAP - h;
+      top = Math.min(Math.max(top, M), Math.max(M, vh - h - M));
+      panel.style.left = Math.round(left) + 'px';
+      panel.style.top = Math.round(top) + 'px';
+    }
+    // 打开中的菜单随滚动/缩放重排（锚点滚出视口则收起），避免遮挡或悬空。
+    function reflowOpenMenus() {
+      $$('.src-more-panel').forEach(p => {
+        if (p.hidden) return;
+        const id = p.dataset.morePanel;
+        const anchor = id && id.startsWith('kd:')
+          ? $(`[data-kdmenu="${id.slice(3)}"]`)
+          : $(`[data-src-more="${id}"]`);
+        if (!anchor || anchor.getBoundingClientRect().bottom < 0 || anchor.getBoundingClientRect().top > window.innerHeight) { p.hidden = true; return; }
+        placeFloatMenu(p, anchor);
+      });
+    }
     function closeMoreMenus() {
       $$('.src-more-panel').forEach(p => { p.hidden = true; });
     }
@@ -1439,6 +1469,10 @@
       const willOpen = panel.hidden;
       closeMoreMenus();
       panel.hidden = !willOpen;
+      if (!willOpen) {
+        const btn = $(`[data-src-more="${id}"]`);
+        if (btn) placeFloatMenu(panel, btn);
+      }
     }
     function startSourceJob(src, label, steps, {archive=false, delay=850, finish, update}={}) {
       if (sourceBusy(src)) return showToast('该目录已有任务，请先查看右下角进度');
@@ -1549,10 +1583,18 @@
       }
 
       if (STATE.catalogJob) parts.push('<button class="job-pill" id="libResume">AI 智能整理 · ' + (STATE.catalogJob.status === 'done' ? '待确认' : STATE.catalogJob.status === 'running' ? '整理中' : '待开始') + ' ▴</button>')
-      if (STATE.classifyDemo && STATE.classifyDemo.minimized) parts.push('<button class="job-pill" id="rcResume" title="AI 重新分类预览已缩起，点击恢复弹窗">AI 重新分类 · 预览待确认 ▴</button>')
+      if (STATE.classifyDemo && STATE.classifyDemo.minimized) {
+        const cd = STATE.classifyDemo
+        const cdDone = rcAttemptsDone(cd).length
+        const cdTxt = !cd.attempts ? '准备中'
+          : cdDone === cd.attempts.length ? '预览待确认'
+          : cd.paused ? `已暂停 · ${cdDone}/${cd.attempts.length} 批`
+          : `第 ${Math.min(cdDone + 1, cd.attempts.length)}/${cd.attempts.length} 批`
+        parts.push(`<button class="job-pill" id="rcResume" title="AI 重新分类任务缩起中，点击恢复弹窗查看批次明细">AI 重新分类 · ${cdTxt} ▴</button>`)
+      }
       wrap.innerHTML = parts.join('')
       $('#libResume')?.addEventListener('click',()=>libOrganize([]))
-      $('#rcResume')?.addEventListener('click',()=>{STATE.classifyDemo.minimized=false;renderJobWidget();openReclassifyModal()})
+      $('#rcResume')?.addEventListener('click',()=>{const cd=STATE.classifyDemo;if(!cd)return;cd.minimized=false;cd.paused=false;renderJobWidget();openReclassifyModal()})
       const bind = (key, fn) => $$('[data-'+key+']',wrap).forEach(b => {
         const job=STATE.sourceJobs.get(b.getAttribute('data-'+key));
         b.onclick=()=>{if (job && STATE.sourceJobs.get(job.src.id)===job) fn(job)};
@@ -2732,9 +2774,9 @@
                     <span style="position:relative;">
                       <button class="btn-ghost btn-xs" data-kdmenu="${kd.id}" title="人工纠偏：设为非关键 / 舍弃">⋯</button>
                       ${STATE.keyDocMenuId === kd.id ? `
-                        <span style="position:absolute;right:0;top:calc(100% + 4px);z-index:31;display:flex;flex-direction:column;gap:2px;min-width:132px;padding:4px;background:var(--surface-solid,#fff);border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 24px rgba(15,23,42,0.18);">
-                          <button class="btn-ghost btn-xs" data-kdref="${kd.id}" style="justify-content:flex-start;">⊖ 设为非关键</button>
-                          <button class="btn-ghost btn-xs" data-kddis="${kd.id}" style="justify-content:flex-start;">🗑 舍弃</button>
+                        <span class="src-more-panel kd-more" data-more-panel="kd:${kd.id}">
+                          <button class="src-more-item" data-kdref="${kd.id}">⊖ 设为非关键</button>
+                          <button class="src-more-item danger" data-kddis="${kd.id}">🗑 舍弃</button>
                         </span>` : ''}
                     </span>` : `
                     <button class="btn-primary btn-xs" data-kdrestore="${kd.id}" title="恢复后回到关键文档列表，并保持人工锁定不被自动分级覆盖">↺ 恢复为关键文档</button>`}
@@ -2798,29 +2840,104 @@
       else applyDocRole(docs, 'noise', false)
     }
 
+    // AI 重新分类演示：与实现一致的批次进度模型（12 份/批切分、逐批
+    // 准备文档上下文 → 调用模型归类 → 解析模型输出、逐批增量出预览与明细）。
+    const RC_STAGES = ['准备文档上下文', '调用模型归类', '解析模型输出']
+    function rcAttemptsDone(demo) {
+      return (demo.attempts || []).filter(a => a.status === 'done')
+    }
     function openReclassifyModal() {
-      const proposals = STATE.classifyDemo.proposals
-      openModal('AI 重新分类 · 模拟', `已处理 ${proposals.length} 个文档 · 预览旧 → 新`, `
-          <div class="notice">模型按路径、文件名与正文片段重新归类，覆盖规则引擎误判。手动改过的分类不会出现在此列表。可逐行改类别后应用；点击弹窗外区域或「✕」可缩起至右下角任务队列，分类继续、随时点胶囊恢复。</div>
+      const demo = STATE.classifyDemo
+      if (!demo) return
+      if (!demo.attempts) {
+        const half = Math.ceil(demo.proposals.length / 2)
+        const batches = [demo.proposals.slice(0, half), demo.proposals.slice(half)].filter(b => b.length)
+        demo.attempts = batches.map((b, i) => ({
+          index: i, count: b.length, status: 'pending', stage: 0, changes: 0, secs: null,
+          names: b.map(p => STATE.keyDocs.find(kd => kd.id === p.id)?.name || '')
+        }))
+        demo.startedAt = Date.now()
+        demo.provider = '演示引擎'
+      }
+      clearInterval(demo.timer); demo.timer = null
+      if (!demo.paused && rcAttemptsDone(demo).length < demo.attempts.length) {
+        demo.timer = setInterval(tickReclassifyDemo, 1400)
+      }
+      drawReclassifyModal()
+    }
+    function tickReclassifyDemo() {
+      const demo = STATE.classifyDemo
+      if (!demo || !demo.timer) return
+      const cur = demo.attempts.find(a => a.status !== 'done')
+      if (!cur) { clearInterval(demo.timer); demo.timer = null; renderJobWidget(); return }
+      if (cur.status === 'pending') { cur.status = 'running'; cur.stage = 0; cur.t0 = Date.now() }
+      else if (cur.stage < RC_STAGES.length - 1) { cur.stage++ }
+      else {
+        cur.status = 'done'; cur.changes = cur.count
+        cur.secs = ((Date.now() - cur.t0) / 1000).toFixed(1)
+        cur.stage = 0
+      }
+      // 缩起至右下角胶囊时批次仍在后台推进（仅不重绘弹窗），恢复后明细全保留。
+      if (!$('#modalMask').classList.contains('open') || STATE.classifyDemo.minimized) renderJobWidget()
+      else drawReclassifyModal()
+    }
+    function drawReclassifyModal() {
+      const demo = STATE.classifyDemo
+      if (!demo) return
+      const done = rcAttemptsDone(demo)
+      const running = demo.attempts.find(a => a.status === 'running')
+      const total = demo.proposals.length
+      const seen = done.reduce((s, a) => s + a.count, 0)
+      const pct = Math.round(done.length / Math.max(1, demo.attempts.length) * 100)
+      const elapsed = Math.max(1, Math.round((Date.now() - demo.startedAt) / 1000))
+      const allDone = done.length === demo.attempts.length
+      const rows = demo.proposals.slice(0, seen)
+      openModal('AI 重新分类 · 模拟', `AI 重新分类 · ${total} 个文档`, `
+          <div class="notice">模型按路径、文件名与正文片段重新归类，覆盖规则引擎误判。每批独立调用与超时兜底，单批失败不阻塞后续批次；手动改过的分类不会出现在此列表。点击弹窗外区域或「✕」可缩起至右下角任务队列，分类继续、随时点胶囊恢复。</div>
+          <div class="mini-bar" style="height:7px;"><i style="width:${pct}%;background:${allDone ? 'var(--good)' : 'var(--brand)'};"></i></div>
+          <div class="row wrap" style="gap:4px 14px;font-size:12.5px;">
+            <strong>已处理 ${seen} / ${total} 篇（第 ${Math.min(done.length + (running ? 1 : 0), demo.attempts.length)} / ${demo.attempts.length} 批）</strong>
+            <span class="ct-sub">已耗时 ${elapsed}s</span>
+            <span class="ct-sub">已识别变更 <b style="color:var(--brand-text);">${seen}</b> 篇</span>
+            <span class="badge neutral">引擎：${demo.provider}</span>
+          </div>
+          ${running ? `<div class="notice" style="border-color:var(--brand);">⟳ 正在分析第 ${running.index + 1}/${demo.attempts.length} 批：${running.names.slice(0, 2).join('、')} 等 ${running.count} 篇 · ${RC_STAGES[running.stage]}…</div>` : ''}
+          <div class="sub-panel" style="gap:4px;">
+            <span class="ct-sub" style="font-weight:600;">批次进展明细</span>
+            ${demo.attempts.map(a => `<div class="row" style="gap:8px;font-size:11.5px;">
+              <span class="mono">第 ${a.index + 1} 批</span>
+              ${a.status === 'pending' ? `<span class="ct-sub">等待处理 · ${a.count} 篇</span>` : ''}
+              ${a.status === 'running' ? `<span class="ct-sub">进行中 · ${a.count} 篇 · ${RC_STAGES[a.stage]}…</span>` : ''}
+              ${a.status === 'done' ? `<span class="ct-sub">处理 ${a.count} 篇 · 发现 ${a.changes} 项变更 · 耗时 ${a.secs}s</span>` : ''}
+            </div>`).join('')}
+          </div>
           <div class="stack" style="gap:6px;">
-            ${proposals.map((p, i) => `<div class="sub-panel" style="flex-direction:row;align-items:center;gap:8px;flex-wrap:wrap;">
-              <input type="checkbox" id="rcChk${i}" checked/>
+            ${rows.map((p, i) => `<div class="sub-panel" style="flex-direction:row;align-items:center;gap:8px;flex-wrap:wrap;">
+              <input type="checkbox" data-rc="${i}" checked/>
               <span class="mono" style="flex:1;min-width:200px;">${STATE.keyDocs.find(kd => kd.id === p.id)?.name || ''}</span>
               <span class="badge neutral">${p.from}</span><span class="ct-sub">→</span>
               <span class="badge brand">${p.to}</span>
               <span class="ct-sub" style="flex:1;min-width:160px;">${p.reason}</span>
             </div>`).join('')}
           </div>`, `
-          <button class="btn-ghost" id="mCan">取消</button>
-          <button class="btn-primary" id="mOk">应用所选分类</button>`, true)
-      $('#mCan').onclick = () => { STATE.classifyDemo = null; closeModal(); renderJobWidget() }
+          <button class="btn-ghost" id="mCan">${allDone ? '关闭' : '取消分类'}</button>
+          <button class="btn-primary" id="mOk" ${allDone ? '' : 'disabled style="opacity:0.5;"'}>应用所选分类</button>`, true)
+      $('#mCan').onclick = () => {
+        clearInterval(demo.timer); demo.timer = null
+        if (allDone) { STATE.classifyDemo = null; closeModal(); renderJobWidget(); return }
+        demo.paused = true
+        closeModal(); renderJobWidget()
+        showToast('已取消：未跑完的批次已暂停，已有预览保留；点击右下角胶囊可继续分类')
+      }
       $('#mOk').onclick = () => {
+        if (!allDone) return
         let updated = 0
-        proposals.forEach((p, i) => {
-          if (!$(`#rcChk${i}`)?.checked) return
+        rows.forEach((p, i) => {
+          if (!$(`[data-rc="${i}"]`)?.checked) return
           const kd = STATE.keyDocs.find(x => x.id === p.id)
           if (kd) { kd.category = p.to; updated++ }
         })
+        clearInterval(demo.timer); demo.timer = null
         STATE.classifyDemo = null
         closeModal(); renderJobWidget(); render()
         showToast(updated ? `已更新 ${updated} 个文档的分类` : '未选择任何分类建议')
@@ -2849,7 +2966,10 @@
       $$('[data-kdmenu]').forEach(b => b.addEventListener('click', (e) => {
         e.stopPropagation()
         STATE.keyDocMenuId = STATE.keyDocMenuId === b.dataset.kdmenu ? null : b.dataset.kdmenu
+        closeMoreMenus()
         render()
+        const panel = $(`[data-more-panel="kd:${b.dataset.kdmenu}"]`)
+        if (panel) placeFloatMenu(panel, b)
       }))
       $$('[data-kdref]').forEach(b => b.addEventListener('click', () => {
         const kd = STATE.keyDocs.find(x => x.id === b.dataset.kdref)
@@ -2873,6 +2993,8 @@
         applyDocRole(STATE.keyDocs.filter(d => STATE.keyDocSelected.includes(d.id)), 'key', false)
       }))
       $$('[data-kd-reclassify]').forEach(b => b.addEventListener('click', () => {
+        // 已有进行中/待确认的分类任务时直接恢复弹窗，避免重复创建批次计时器。
+        if (STATE.classifyDemo) { STATE.classifyDemo.minimized = false; openReclassifyModal(); return }
         const proposals = [
           { id: 'kd5', from: '需求规格', to: '详细设计', reason: '设计系统规范按正文判定为详细设计基线' },
           { id: 'kd3', from: '项目计划', to: '会议纪要', reason: '访谈与评审结论记录，非排期表' },
@@ -3667,11 +3789,17 @@
       if (!window.__srcMoreGlobalBound) {
         window.__srcMoreGlobalBound = true;
         document.addEventListener('mousedown', (e) => {
-          if (!e.target.closest?.('.src-more')) closeMoreMenus();
+          if (!e.target.closest?.('.src-more') && !e.target.closest?.('[data-kdmenu]')) {
+            closeMoreMenus();
+            // 行内纠偏菜单同步复位，避免下一次渲染重新挂出。
+            STATE.keyDocMenuId = null;
+          }
         });
         document.addEventListener('keydown', (e) => {
           if (e.key === 'Escape') closeMoreMenus();
         });
+        window.addEventListener('resize', reflowOpenMenus);
+        document.addEventListener('scroll', reflowOpenMenus, true);
       }
       bindKeyDocsEvents();
       // Cards & batch operations

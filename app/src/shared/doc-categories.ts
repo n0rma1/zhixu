@@ -16,6 +16,13 @@ export const DOC_CATEGORIES = [
 
 export type DocCategory = (typeof DOC_CATEGORIES)[number]
 
+/**
+ * Docs per AI classification batch, shared by the renderer (chunking) and the
+ * worker (cap + prompt guard). 12 keeps single prompts short so the first
+ * batch returns quickly and one slow/failed doc cannot stall a large slice.
+ */
+export const DOC_CLASSIFY_BATCH_SIZE = 12
+
 export const DOC_CATEGORY_GUIDE = [
   '分类依据文档的路径、文件名与正文语义综合判断，不能只看文件名关键词命中。',
   '各业务角色定义：',

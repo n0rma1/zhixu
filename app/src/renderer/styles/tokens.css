@@ -438,17 +438,15 @@ a {
   flex: none;
 }
 
-.source-more-panel {
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  min-width: 236px;
+/* `⋯` dropdown panel: rendered at document.body via FloatingMenu (createPortal
+   + position:fixed, z-index 900), so card/list containers can never clip or
+   cover it — above the AI dock (60) and job pills (70), below modals (1000). */
+.float-menu {
   padding: 6px;
   border-radius: 12px;
   background: var(--surface-solid);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   box-shadow: var(--shadow-lg);
-  z-index: 80;
   display: flex;
   flex-direction: column;
 }
@@ -2453,6 +2451,43 @@ tr.sum-row td {
   height: 26px;
   font-size: 12px;
   padding: 0 6px;
+}
+
+/* AI 重新分类：顶部进度指标 / 实时动态行 / 批次明细日志 */
+.classify-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  font-size: 12.5px;
+}
+
+.classify-live {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--brand-soft);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+}
+
+.classify-batchlog {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.classify-batchlog-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+}
+
+.classify-batchlog-row .mono {
+  flex-shrink: 0;
 }
 
 /* 计划提取预览可编辑表格 */

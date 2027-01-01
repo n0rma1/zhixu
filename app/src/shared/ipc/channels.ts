@@ -27,6 +27,23 @@ export interface SourceJobProgress {
   startedAt: number
 }
 
+/**
+ * Emitted while the worker classifies one batch for the AI reclassification
+ * dialog: the renderer matches `batchIndex` against its in-flight batch and
+ * renders the stage (prepare → model → parse) plus the representative doc
+ * names and engine name in real time.
+ */
+export interface DocClassifyProgressEvent {
+  stage: 'prepare' | 'model' | 'parse'
+  /** Batch index echoed back from the renderer's request payload. */
+  batchIndex: number
+  docCount: number
+  /** File names of the docs in this batch, for the live "analyzing…" line. */
+  docNames: string[]
+  /** Model engine display name, known once the provider is resolved. */
+  providerName?: string
+}
+
 export const IPC_CHANNELS = {
   // App & System
   APP_GET_BOOTSTRAP: 'app:getBootstrap',
@@ -180,6 +197,8 @@ export const IPC_EVENTS = {
   SOURCE_FILE_CHANGED: 'source:fileChanged',
   KB_QUEUE_UPDATED: 'kb:queueUpdated',
   KB_CONFLICT_DETECTED: 'kb:conflictDetected',
+  /** Live stage progress of one AI doc-classification batch (kb:classifyDocsBatch). */
+  DOC_CLASSIFY_PROGRESS: 'kb:docClassifyProgress',
   GENERATION_CHUNK: 'generation:chunk',
   GENERATION_SECTION_DONE: 'generation:sectionDone',
   GENERATION_COMPLETED: 'generation:completed',

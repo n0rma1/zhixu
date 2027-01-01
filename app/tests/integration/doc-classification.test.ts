@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { IPC_CHANNELS } from '../../src/shared/ipc/channels'
+import { IPC_CHANNELS, IPC_EVENTS } from '../../src/shared/ipc/channels'
 import { ZhixuCoreService } from '../../src/worker/core-service'
 import { runMigrations } from '../../src/worker/db/connection'
 import { classifyDocBatch } from '../../src/worker/ingestion/doc-classify'
@@ -105,6 +105,88 @@ it('classifyDocBatch rejects invalid categories and fails fast without a provide
   })
   await expect(classifyDocBatch(service.repos, service.gateway, [file.id]))
     .rejects.toThrow('未配置任何模型提供方')
+})
+
+it('classifies with live stage events, provider name and a hard timeout', async () => {
+  write('项目/系统架构蓝图.md', '总体架构蓝图：分层架构、技术选型与演进路线，供评审定稿使用。')
+  const src = mount()
+  await syncDataSource(service.repos, null, src)
+  const file = service.repos.kb.getRawFilesBySource(src.id)[0]
+  // Stage events carry the routed provider name; pin it so it matches the mock result.
+  vi.spyOn(service.gateway, 'resolveProviderForTask').mockReturnValue({
+    id: 'p-mock', name: 'Mock 引擎', type: 'ccr'
+  } as never)
+  const stages: Array<{ stage: string; batchIndex?: number; provider?: string; docCount: number; docNames: string[] }> = []
+  vi.spyOn(service.gateway, 'completeText').mockImplementation(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    return { text: '{"items":[{"index":0,"category":"蓝图方案","reason":"总体架构蓝图"}]}', providerName: 'Mock 引擎' }
+  })
+  const result = await classifyDocBatch(service.repos, service.gateway, [file.id], {
+    batchIndex: 4,
+    onStage: (stage, info, idx) => stages.push({ stage, batchIndex: idx, provider: info.providerName, docCount: info.docCount, docNames: info.docNames })
+  })
+  expect(result.providerName).toBe('Mock 引擎')
+  expect(result.proposals).toHaveLength(1)
+  expect(result.proposals[0]).toMatchObject({ id: file.id, newCategory: '蓝图方案' })
+  expect(stages.map((s) => s.stage)).toEqual(['prepare', 'model', 'parse'])
+  expect(stages.every((s) => s.batchIndex === 4 && s.provider === 'Mock 引擎')).toBe(true)
+  expect(stages[0]).toMatchObject({ docCount: 1, docNames: [expect.stringContaining('系统架构蓝图')] })
+
+  // A hung model call must abort after the batch timeout with a readable error.
+  vi.spyOn(service.gateway, 'completeText').mockImplementation(
+    () => new Promise(() => { /* never settles */ })
+  )
+  await expect(
+    classifyDocBatch(service.repos, service.gateway, [file.id], { timeoutMs: 40 })
+  ).rejects.toThrow('模型分类超时')
+})
+
+it('salvages valid rows when the model leaks one invalid item', async () => {
+  write('项目/联调接口说明.md', '接口规范：报文定义、字段映射与鉴权流程说明。')
+  const src = mount()
+  await syncDataSource(service.repos, null, src)
+  const file = service.repos.kb.getRawFilesBySource(src.id)[0]
+  vi.spyOn(service.gateway, 'completeText').mockResolvedValue({
+    text: JSON.stringify({
+      items: [
+        { index: 0, category: '接口与数据', reason: '报文与字段映射说明' },
+        { index: 99, category: '越界输出', reason: '幻觉行' }
+      ]
+    }),
+    providerName: 'mock'
+  })
+  const result = await classifyDocBatch(service.repos, service.gateway, [file.id])
+  expect(result.proposals).toHaveLength(1)
+  expect(result.proposals[0].newCategory).toBe('接口与数据')
+})
+
+it('emits batch stage events over IPC with the renderer batch index', async () => {
+  // A dedicated service records its own event emissions (in-memory DBs are
+  // per-instance, so the shared `service` cannot double as the emitter here).
+  const events: Array<Record<string, unknown>> = []
+  const emitter = new ZhixuCoreService(root, (name, payload) => {
+    if (name === IPC_EVENTS.DOC_CLASSIFY_PROGRESS) events.push(payload as Record<string, unknown>)
+  }, async s => s, async s => s, 'test', true)
+  try {
+    write('项目/测试用例集.md', '测试方案与用例：覆盖登录、工单与报表模块。')
+    const src = emitter.repos.kb.createSource({ rootPath: root, tier: 'personal', name: '测试目录' })
+    await syncDataSource(emitter.repos, null, src)
+    const file = emitter.repos.kb.getRawFilesBySource(src.id)[0]
+    vi.spyOn(emitter.gateway, 'completeText').mockResolvedValue({
+      text: '{"items":[{"index":0,"category":"测试与验收","reason":"测试方案用例"}]}',
+      providerName: 'mock'
+    })
+    const batch = await emitter.handleRpc(IPC_CHANNELS.KB_CLASSIFY_DOCS_BATCH, {
+      ids: [file.id], batchIndex: 6
+    }) as { proposals: unknown[]; providerName: string }
+    expect(batch.proposals).toHaveLength(1)
+    expect(batch.providerName).toBe('mock')
+    expect(events.map((e) => e.stage)).toEqual(['prepare', 'model', 'parse'])
+    expect(events.every((e) => e.batchIndex === 6)).toBe(true)
+    expect(events[0]).toMatchObject({ docCount: 1, docNames: [expect.stringContaining('测试用例集')] })
+  } finally {
+    emitter.dispose()
+  }
 })
 
 it('applies confirmed categories and never overwrites manual edits', async () => {

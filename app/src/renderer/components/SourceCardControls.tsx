@@ -1,12 +1,15 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useRef, useState } from 'react'
 import { MoreHorizontal, RefreshCw, Trash2, Unlink } from 'lucide-react'
 import { autoSyncLabel, formatLastSync, unbindToMixedLabel } from '@shared/source-actions'
 import type { DataSource } from '@shared/types/domain'
+import { FloatingMenu } from './FloatingMenu'
 import { useAppStore } from '../stores/appStore'
 
 /**
  * 目录卡片右侧的 `⋯` 更多菜单：收纳「立即重新扫描」「解绑转混合目录」「移除挂载」
- * 等低频操作，主操作区只保留一个核心主按钮。点击外部或 Esc 自动收起，
+ * 等低频操作，主操作区只保留一个核心主按钮。菜单经 FloatingMenu 传送到
+ * document.body 以 position:fixed 定位（底部空间不足自动向上翻转），
+ * 任何卡片 / 列表容器都不会遮挡；点击外部或 Esc 自动收起，
  * 配色全部使用主题变量，浅色 / 暗色主题通用。
  */
 export const SourceMoreMenu: React.FC<{
@@ -16,30 +19,15 @@ export const SourceMoreMenu: React.FC<{
   onRemove: () => void
 }> = ({ source, running, onResync, onRemove }) => {
   const [open, setOpen] = useState(false)
-  const rootRef = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
   const setModal = useAppStore((s) => s.setModal)
   const mixed = source.mixed === true
 
-  useEffect(() => {
-    if (!open) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false)
-    }
-    const onPointerDown = (e: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false)
-    }
-    window.addEventListener('keydown', onKey)
-    window.addEventListener('mousedown', onPointerDown)
-    return () => {
-      window.removeEventListener('keydown', onKey)
-      window.removeEventListener('mousedown', onPointerDown)
-    }
-  }, [open])
-
   return (
-    <div className="source-more" ref={rootRef}>
+    <div className="source-more">
       <button
         type="button"
+        ref={triggerRef}
         className={`btn sm ${open ? 'soft' : ''}`}
         aria-haspopup="menu"
         aria-expanded={open}
@@ -48,55 +36,59 @@ export const SourceMoreMenu: React.FC<{
       >
         <MoreHorizontal size={14} />
       </button>
-      {open && (
-        <div className="source-more-panel" role="menu">
-          <button
-            type="button"
-            role="menuitem"
-            className="source-more-item"
-            disabled={running}
-            title="本地增量编目，不消耗模型 Token"
-            onClick={() => {
-              setOpen(false)
-              onResync()
-            }}
-          >
-            <RefreshCw size={13} /> 立即重新扫描
-          </button>
-          {!mixed && (
-            <>
-              <div className="source-more-sep" />
-              <button
-                type="button"
-                role="menuitem"
-                className="source-more-item"
-                disabled={running}
-                title="保留原文件与已有知识卡片归属，切换到智能归档工作台"
-                onClick={() => {
-                  setOpen(false)
-                  setModal({ type: 'unbindToMixed', sourceId: source.id })
-                }}
-              >
-                <Unlink size={13} /> {unbindToMixedLabel(source.tier)}
-              </button>
-            </>
-          )}
-          <div className="source-more-sep" />
-          <button
-            type="button"
-            role="menuitem"
-            className="source-more-item danger"
-            disabled={running}
-            title="仅解除挂载，不移动或删除磁盘原文件"
-            onClick={() => {
-              setOpen(false)
-              onRemove()
-            }}
-          >
-            <Trash2 size={13} /> 移除挂载
-          </button>
-        </div>
-      )}
+      <FloatingMenu
+        anchorRef={triggerRef}
+        open={open}
+        onClose={() => setOpen(false)}
+        className="float-menu"
+        minWidth={236}
+      >
+        <button
+          type="button"
+          role="menuitem"
+          className="source-more-item"
+          disabled={running}
+          title="本地增量编目，不消耗模型 Token"
+          onClick={() => {
+            setOpen(false)
+            onResync()
+          }}
+        >
+          <RefreshCw size={13} /> 立即重新扫描
+        </button>
+        {!mixed && (
+          <>
+            <div className="source-more-sep" />
+            <button
+              type="button"
+              role="menuitem"
+              className="source-more-item"
+              disabled={running}
+              title="保留原文件与已有知识卡片归属，切换到智能归档工作台"
+              onClick={() => {
+                setOpen(false)
+                setModal({ type: 'unbindToMixed', sourceId: source.id })
+              }}
+            >
+              <Unlink size={13} /> {unbindToMixedLabel(source.tier)}
+            </button>
+          </>
+        )}
+        <div className="source-more-sep" />
+        <button
+          type="button"
+          role="menuitem"
+          className="source-more-item danger"
+          disabled={running}
+          title="仅解除挂载，不移动或删除磁盘原文件"
+          onClick={() => {
+            setOpen(false)
+            onRemove()
+          }}
+        >
+          <Trash2 size={13} /> 移除挂载
+        </button>
+      </FloatingMenu>
     </div>
   )
 }

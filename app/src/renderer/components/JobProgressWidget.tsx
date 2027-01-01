@@ -14,7 +14,7 @@ import { CancelJobButton } from './CancelJobButton'
 import { isActive, isCancelling, jobPercent, useSourceJobs, type SourceJob } from '../stores/sourceJobs'
 import { useAppStore } from '../stores/appStore'
 import { useArchive } from '../stores/archive'
-import { useDocClassification } from '../stores/docClassification'
+import { useDocClassification, processedDocs } from '../stores/docClassification'
 import { useOrganization } from '../stores/organization'
 import { usePersonalExtraction } from '../stores/personalExtraction'
 
@@ -102,11 +102,24 @@ function ClassificationPill() {
   const job = useDocClassification((s) => s.job)
   const { modal, setModal } = useAppStore()
   if (!job || modal.type === 'docClassify') return null
-  const status = { ready: '待开始', running: '分类中', failed: '待重试', done: '待确认' }[job.status]
+  const running = job.status === 'running'
+  const doneBatches = job.attempts.filter((a) => a.status === 'done').length
+  const percent = job.attempts.length ? Math.floor((doneBatches / job.attempts.length) * 100) : 0
+  const status = {
+    ready: '待开始',
+    running: `第 ${doneBatches + 1}/${job.batches.length} 批`,
+    cancelled: '已暂停',
+    failed: `${job.attempts.filter((a) => a.status === 'failed').length} 批失败`,
+    done: '待确认'
+  }[job.status]
   return (
-    <button type="button" className="job-pill" onClick={() => setModal({ type: 'docClassify' })}>
-      {job.status === 'running' ? <Loader2 className="spin" size={14}/> : <Sparkles size={14}/>}
-      AI 重新分类 · {job.completed}/{job.batches.length} 批 · {status}
+    <button type="button" className="job-pill" onClick={() => setModal({ type: 'docClassify' })}
+      title={`已处理 ${processedDocs(job.attempts)}/${job.totalDocs} 篇 · 点击展开进度明细`}>
+      {running ? <Loader2 className="spin" size={14}/> : <Sparkles size={14}/>}
+      <span aria-live="polite">AI 重新分类 · {processedDocs(job.attempts)}/{job.totalDocs} 篇 · {status}</span>
+      {(running || job.status === 'done') && <span className="job-pill-bar">
+        <i style={{ width: percent + '%' }} />
+      </span>}
       <ChevronUp size={14}/>
     </button>
   )

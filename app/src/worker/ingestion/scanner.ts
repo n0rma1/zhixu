@@ -819,7 +819,7 @@ export async function syncDataSource(
     try {
       for (let i = 0; i < aiClassifyIds.length; i += CLASSIFY_BATCH_SIZE) {
         signal?.throwIfAborted()
-        const proposals = await classifyDocBatch(repos, gateway, aiClassifyIds.slice(i, i + CLASSIFY_BATCH_SIZE), signal)
+        const { proposals } = await classifyDocBatch(repos, gateway, aiClassifyIds.slice(i, i + CLASSIFY_BATCH_SIZE), { signal })
         for (const proposal of proposals) {
           repos.kb.setDocCategory(proposal.id, proposal.newCategory, 'ai')
           aiClassifiedFiles++

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react'
 import { HelpCircle, Moon, Search, Sun } from 'lucide-react'
-import { IPC_EVENTS } from '@shared/ipc/channels'
+import { IPC_EVENTS, type DocClassifyProgressEvent } from '@shared/ipc/channels'
 import logoImg from './assets/logo.png'
 import { AiCanvas } from './components/AiCanvas'
 import { AiDock } from './components/AiDock'
@@ -16,6 +16,7 @@ import { StudioPage } from './pages/StudioPage'
 import { TemplatesPage } from './pages/TemplatesPage'
 import { observeSourceJobs } from './stores/sourceJobs'
 import { useArchive, type ArchiveProgress } from './stores/archive'
+import { useDocClassification } from './stores/docClassification'
 import { useAppStore } from './stores/appStore'
 
 export const App: React.FC = () => {
@@ -95,6 +96,9 @@ export const App: React.FC = () => {
       window.zhixu.on(IPC_EVENTS.KB_CONFLICT_DETECTED, () => {
         bootstrap()
         toast('检测到新的知识口径冲突，请前往「知识与配置 → 知识冲突裁决」拍板')
+      }),
+      window.zhixu.on(IPC_EVENTS.DOC_CLASSIFY_PROGRESS, (event) => {
+        useDocClassification.getState().handleProgress(event as DocClassifyProgressEvent)
       })
     ]
 

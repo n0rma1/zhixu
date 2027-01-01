@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Archive,
   BookOpen,
@@ -17,6 +17,7 @@ import type { CatalogedFile, DocumentPreviewPayload, FileDocRole, Template } fro
 import { useAppStore } from '../stores/appStore'
 import { useDocClassification } from '../stores/docClassification'
 import { DocRoleConfirmModal, useDocRoleMutator } from './DocRoleActions'
+import { FloatingMenu } from './FloatingMenu'
 
 const PLAN_EXTRACT_EXTS = /\.(xlsx|csv|md|markdown)$/i
 
@@ -31,20 +32,64 @@ const categoryPillCls = (cat?: string) => {
   return ''
 }
 
-const menuStyle: React.CSSProperties = {
-  position: 'absolute',
-  right: 0,
-  top: 'calc(100% + 4px)',
-  zIndex: 31,
-  display: 'flex',
-  flexDirection: 'column',
-  gap: 2,
-  minWidth: 136,
-  padding: 4,
-  background: 'var(--surface-solid)',
-  border: '1px solid var(--border-strong)',
-  borderRadius: 8,
-  boxShadow: '0 8px 24px rgba(15, 23, 42, 0.18)'
+/**
+ * 关键文档行内 `⋯` 纠偏菜单：经 FloatingMenu 传送到 document.body（fixed 定位 +
+ * 空间不足自动上翻），滚动列表内也不会被相邻行或其他容器遮挡。
+ */
+const DocRowMenu: React.FC<{
+  doc: CatalogedFile
+  busy: boolean
+  onMutate: (docRole: FileDocRole) => void
+}> = ({ doc, busy, onMutate }) => {
+  const [open, setOpen] = useState(false)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  return (
+    <span style={{ position: 'relative', display: 'inline-flex' }}>
+      <button
+        className="btn ghost xs"
+        ref={triggerRef}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={(e) => {
+          e.stopPropagation()
+          setOpen((v) => !v)
+        }}
+        title="人工纠偏：设为非关键 / 舍弃"
+      >
+        <MoreHorizontal size={14} />
+      </button>
+      <FloatingMenu
+        anchorRef={triggerRef}
+        open={open}
+        onClose={() => setOpen(false)}
+        className="float-menu"
+        minWidth={136}
+      >
+        <button
+          className="btn ghost sm"
+          disabled={busy}
+          style={{ justifyContent: 'flex-start' }}
+          onClick={() => {
+            setOpen(false)
+            onMutate('reference')
+          }}
+        >
+          <FileText size={12} /> 设为非关键
+        </button>
+        <button
+          className="btn ghost sm"
+          disabled={busy}
+          style={{ justifyContent: 'flex-start', color: 'var(--amber-text)' }}
+          onClick={() => {
+            setOpen(false)
+            onMutate('noise')
+          }}
+        >
+          <Archive size={12} /> 舍弃
+        </button>
+      </FloatingMenu>
+    </span>
+  )
 }
 
 export const KeyDocsPanel: React.FC<{ projectId?: string; title?: string }> = ({
@@ -54,6 +99,11 @@ export const KeyDocsPanel: React.FC<{ projectId?: string; title?: string }> = ({
   const { sources, providers, setModal, setFocusDoc, setDrawerMode, toggleDrawer, invoke, toast } =
     useAppStore()
   const openDocClassification = useDocClassification((s) => s.open)
+  // open() returns false when nothing is eligible (e.g. all rows are manual);
+  // the modal itself is opened only when a job was actually created.
+  const startDocClassification = (docs: CatalogedFile[]) => {
+    if (openDocClassification(docs)) setModal({ type: 'docClassify' })
+  }
   const [view, setView] = useState<DocView>('key')
   const [docs, setDocs] = useState<CatalogedFile[]>([])
   const [demoted, setDemoted] = useState<CatalogedFile[]>([])
@@ -62,7 +112,6 @@ export const KeyDocsPanel: React.FC<{ projectId?: string; title?: string }> = ({
   const [catFilter, setCatFilter] = useState('全部')
   const [search, setSearch] = useState('')
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
-  const [rowMenuId, setRowMenuId] = useState<string | null>(null)
   const [extractingId, setExtractingId] = useState<string | null>(null)
 
   const [refresh, setRefresh] = useState(0)
@@ -96,7 +145,6 @@ export const KeyDocsPanel: React.FC<{ projectId?: string; title?: string }> = ({
     setView(next)
     setCatFilter('全部')
     setSelectedIds(new Set())
-    setRowMenuId(null)
   }
 
   const categories = useMemo(() => {
@@ -218,7 +266,7 @@ export const KeyDocsPanel: React.FC<{ projectId?: string; title?: string }> = ({
                   ? '需要先在「模型与设置」中配置并启用默认模型提供方'
                   : '调用模型重新归类当前列表文档（含辅助参考时覆盖更多文档），手动改过的分类不会被覆盖'
               }
-              onClick={() => openDocClassification(docs)}
+              onClick={() => startDocClassification(docs)}
             >
               <Sparkles size={12} /> AI 重新分类
             </button>
@@ -385,50 +433,7 @@ export const KeyDocsPanel: React.FC<{ projectId?: string; title?: string }> = ({
                           <CalendarClock size={12} /> 提取计划
                         </button>
                       )}
-                      <div style={{ position: 'relative' }}>
-                        <button
-                          className="btn ghost xs"
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            setRowMenuId(rowMenuId === doc.id ? null : doc.id)
-                          }}
-                          title="人工纠偏：设为非关键 / 舍弃"
-                        >
-                          <MoreHorizontal size={14} />
-                        </button>
-                        {rowMenuId === doc.id && (
-                          <>
-                            <div
-                              style={{ position: 'fixed', inset: 0, zIndex: 30 }}
-                              onClick={() => setRowMenuId(null)}
-                            />
-                            <div style={menuStyle} className="card">
-                              <button
-                                className="btn ghost sm"
-                                disabled={mutator.busy}
-                                style={{ justifyContent: 'flex-start' }}
-                                onClick={() => {
-                                  setRowMenuId(null)
-                                  mutator.mutate([doc], 'reference')
-                                }}
-                              >
-                                <FileText size={12} /> 设为非关键
-                              </button>
-                              <button
-                                className="btn ghost sm"
-                                disabled={mutator.busy}
-                                style={{ justifyContent: 'flex-start', color: 'var(--amber-text)' }}
-                                onClick={() => {
-                                  setRowMenuId(null)
-                                  mutator.mutate([doc], 'noise')
-                                }}
-                              >
-                                <Archive size={12} /> 舍弃
-                              </button>
-                            </div>
-                          </>
-                        )}
-                      </div>
+                      <DocRowMenu doc={doc} busy={!!mutator.busy} onMutate={(role) => mutator.mutate([doc], role)} />
                     </>
                   ) : (
                     <>
