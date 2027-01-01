@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   BookOpen,
   Bot,
@@ -33,6 +33,7 @@ import { jobPercent, isActive, useRunningJob, useSourceJobs } from '../stores/so
 import { useAppStore } from '../stores/appStore'
 import { useArchive } from '../stores/archive'
 import { DocumentViewer } from './DocumentViewer'
+import { DocRoleConfirmModal, DocRoleInlineActions, useDocRoleMutator } from './DocRoleActions'
 
 export const KnowledgeModals: React.FC = () => {
   const { modal } = useAppStore()
@@ -94,7 +95,8 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
       }
       const items = res.data || []
       setFiles(items)
-      // Pre-select ONLY uncurated 'key' documents (capped at 25 initially for crisp curation)
+      // Pre-select ONLY uncurated 'key' documents (capped at 25 initially for crisp curation).
+      // Manually dismissed (noise-locked) rows never enter this default selection.
       const initialKey = items.filter((f) => !f.projectReference && f.docRole === 'key' && !f.curated && f.parseStatus === 'parsed').slice(0, 25)
       if (initialKey.length > 0) {
         setSelectedIds(new Set(initialKey.map((f) => f.id)))
@@ -379,6 +381,7 @@ const CurateSourceModal: React.FC<{ sourceId: string }> = ({ sourceId }) => {
                           {f.relPath}
                         </strong>
                         <span className={`pill ${badge.cls}`}>{badge.label}</span>
+                        {f.docRoleLocked && <span className="pill cyan">人工锁定</span>}
                         <span className="subtle">价值分 {f.importanceScore}</span>
                         {f.curated && <span className="pill green">已整理 ({f.cardCount}卡)</span>}
                       </div>
@@ -776,7 +779,7 @@ const DocViewerModal: React.FC<{ rawFileId: string; anchor?: string }> = ({ rawF
   const [extractingTpl, setExtractingTpl] = useState(false)
   const [curatingDoc, setCuratingDoc] = useState(false)
 
-  useEffect(() => {
+  const loadPayload = useCallback(() => {
     setLoading(true)
     invoke<DocumentPreviewPayload>(IPC_CHANNELS.SOURCE_GET_FILE_CONTENT, { rawFileId }).then(
       (res) => {
@@ -789,7 +792,14 @@ const DocViewerModal: React.FC<{ rawFileId: string; anchor?: string }> = ({ rawF
         setLoading(false)
       }
     )
-  }, [rawFileId])
+  }, [rawFileId, invoke])
+
+  useEffect(() => {
+    loadPayload()
+  }, [loadPayload])
+
+  // Manual role corrections from the reader: refresh the loaded document afterwards.
+  const mutator = useDocRoleMutator(() => loadPayload())
 
   const file = payload?.file
   const docJob = useRunningJob(file?.sourceId)
@@ -859,8 +869,10 @@ const DocViewerModal: React.FC<{ rawFileId: string; anchor?: string }> = ({ rawF
   }
 
   const hasRichPreview = Boolean(payload?.richPreview && payload.richPreview.kind !== 'fallback')
+  const noiseLocked = Boolean(file && file.docRole === 'noise' && file.docRoleLocked)
 
   return (
+    <>
     <div className="modal-backdrop" onClick={closeModal}>
       <div
         className={`modal-box ${expanded ? 'doc-expanded' : 'xl'}`}
@@ -870,11 +882,25 @@ const DocViewerModal: React.FC<{ rawFileId: string; anchor?: string }> = ({ rawF
           <div className="row wrap gap8">
             <BookOpen size={17} style={{ color: 'var(--brand-text)' }} />
             <span className="pill blue">{file?.docCategory || '关键文档'}</span>
+            {file && file.docRole !== 'key' && file.docRoleLocked && (
+              <span className={`pill ${file.docRole === 'noise' ? 'amber' : ''}`}>
+                {file.docRole === 'noise' ? '已舍弃' : '非关键'} · 人工锁定
+              </span>
+            )}
+            {file?.docRole === 'key' && file.docRoleLocked && <span className="pill cyan">人工锁定</span>}
             <h2 className="ellipsis" style={{ maxWidth: 540 }}>
               {fileName}
             </h2>
           </div>
           <div className="row gap6">
+            {payload && file && !file.projectReference && (
+              <DocRoleInlineActions
+                docRole={file.docRole}
+                docRoleLocked={file.docRoleLocked}
+                busy={mutator.busy}
+                onMutate={(role) => mutator.mutate([file], role)}
+              />
+            )}
             {payload && file && (
               <>
                 <div className="seg" style={{ height: 28 }}>
@@ -1037,10 +1063,11 @@ const DocViewerModal: React.FC<{ rawFileId: string; anchor?: string }> = ({ rawF
             </button>
             {docJob ? <CancelJobButton job={docJob} /> : <button
               className="btn sm"
-              disabled={!payload || !!file?.projectReference || curatingDoc}
+              disabled={!payload || !!file?.projectReference || curatingDoc || noiseLocked}
+              title={noiseLocked ? '已舍弃的文档需先恢复为关键文档，再进行提炼' : undefined}
               onClick={curateThisDoc}
             >
-              <Sparkles size={13} /> {file?.projectReference ? '项目引用 · 不提炼' : curatingDoc ? '精炼中…' : '精炼为知识卡片'}
+              <Sparkles size={13} /> {file?.projectReference ? '项目引用 · 不提炼' : noiseLocked ? '已舍弃 · 不可提炼' : curatingDoc ? '精炼中…' : '精炼为知识卡片'}
             </button>}
           </div>
           <div className="row gap8">
@@ -1054,5 +1081,13 @@ const DocViewerModal: React.FC<{ rawFileId: string; anchor?: string }> = ({ rawF
         </div>
       </div>
     </div>
+    {mutator.confirmDocs && (
+      <DocRoleConfirmModal
+        docs={mutator.confirmDocs}
+        onCancel={mutator.cancelConfirm}
+        onConfirm={mutator.acceptConfirm}
+      />
+    )}
+    </>
   )
 }

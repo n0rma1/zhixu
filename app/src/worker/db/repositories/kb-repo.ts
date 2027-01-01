@@ -53,6 +53,8 @@ const fileCardIds = `
 `
 const cardCountSql = `(SELECT COUNT(*) FROM knowledge_cards kc WHERE kc.id IN (${fileCardIds})
   AND kc.status IN ('active','pending_review'))`
+const activeCardCountSql = `(SELECT COUNT(*) FROM knowledge_cards kc WHERE kc.id IN (${fileCardIds})
+  AND kc.status='active')`
 
 export class KnowledgeRepository {
   constructor(private db: Database.Database) {}
@@ -224,6 +226,7 @@ export class KnowledgeRepository {
     parseStatus: string
     isRemoved: boolean
     docRole: FileDocRole
+    docRoleLocked: boolean
     importanceScore: number
     docReason: string
     curated: boolean
@@ -244,6 +247,7 @@ export class KnowledgeRepository {
       parseStatus: String(r.parse_status),
       isRemoved: Boolean(r.is_removed),
       docRole: (r.doc_role as FileDocRole) || 'reference',
+      docRoleLocked: Boolean(r.doc_role_locked),
       importanceScore: Number(r.importance_score ?? 50),
       docReason: String(r.doc_reason ?? ''),
       curated: Boolean(r.curated)
@@ -292,7 +296,8 @@ export class KnowledgeRepository {
         `SELECT rf.*,
                 ds.name AS source_name,
                 ds.project_id AS source_project_id,
-                ${cardCountSql} AS card_count
+                ${cardCountSql} AS card_count,
+                ${activeCardCountSql} AS active_card_count
          FROM raw_files rf
          JOIN data_sources ds ON ds.id = rf.source_id
          WHERE rf.source_id = ? AND rf.is_removed = 0
@@ -311,7 +316,8 @@ export class KnowledgeRepository {
         `SELECT rf.*,
                 ds.name AS source_name,
                 ds.project_id AS source_project_id,
-                ${cardCountSql} AS card_count
+                ${cardCountSql} AS card_count,
+                ${activeCardCountSql} AS active_card_count
          FROM raw_files rf
          JOIN data_sources ds ON ds.id = rf.source_id
          WHERE rf.id = ?`
@@ -336,14 +342,17 @@ export class KnowledgeRepository {
     }
   }
 
-  listKeyDocuments(filter?: {
+  /** Shared row loader for the key-document panel: normal key view or the demoted/dismissed view. */
+  private loadKeyDocRows(demotedOnly: boolean, filter?: {
     projectId?: string
     sourceId?: string
     includeReference?: boolean
   }): CatalogedFile[] {
     const conds = ['rf.is_removed = 0', "(a.source_id IS NULL OR (af.owner IS NOT NULL AND rf.parse_status='parsed'))"]
     const params: unknown[] = []
-    conds.push(filter?.includeReference ? "rf.doc_role IN ('key', 'reference')" : "rf.doc_role='key'")
+    conds.push(demotedOnly
+      ? "rf.doc_role IN ('reference', 'noise') AND rf.doc_role_locked = 1"
+      : filter?.includeReference ? "rf.doc_role IN ('key', 'reference')" : "rf.doc_role='key'")
     if (filter?.projectId) {
       conds.push(`(
         (a.source_id IS NULL AND (ds.project_id=? OR (ds.tier='product' AND ds.product_id=(
@@ -365,7 +374,8 @@ export class KnowledgeRepository {
                 ds.name AS source_name,
                 CASE WHEN a.source_id IS NULL THEN ds.project_id WHEN af.owner LIKE 'project:%' THEN substr(af.owner,9) END AS source_project_id,
                 af.owner, af.refs,
-                ${cardCountSql} AS card_count
+                ${cardCountSql} AS card_count,
+                ${activeCardCountSql} AS active_card_count
          FROM raw_files rf
          JOIN data_sources ds ON ds.id = rf.source_id
          LEFT JOIN archive_sources a ON a.source_id=ds.id
@@ -381,6 +391,22 @@ export class KnowledgeRepository {
       safeJsonParse<string[]>(String(r.refs || '[]'), []).includes('project:' + filter.projectId)).map(r => String(r.id)))
     return this.catalogEntries(rows).filter(f => !f.projectReference)
       .map(f => referenced.has(f.id) ? { ...f, referenced: true } : f)
+  }
+
+  listKeyDocuments(filter?: {
+    projectId?: string
+    sourceId?: string
+    includeReference?: boolean
+  }): CatalogedFile[] {
+    return this.loadKeyDocRows(false, filter)
+  }
+
+  /** Demoted (非关键) and dismissed (已舍弃) rows the user manually locked, for finding & restoring. */
+  listDemotedDocuments(filter?: {
+    projectId?: string
+    sourceId?: string
+  }): CatalogedFile[] {
+    return this.loadKeyDocRows(true, filter)
   }
 
   getFileChunksWithMeta(
@@ -418,10 +444,12 @@ export class KnowledgeRepository {
       parseStatus: String(r.parse_status),
       isRemoved: Boolean(r.is_removed),
       docRole: (r.doc_role as FileDocRole) || 'reference',
+      docRoleLocked: Boolean(r.doc_role_locked),
       importanceScore: Number(r.importance_score ?? 50),
       docReason,
       curated: Boolean(r.curated),
       cardCount: Number(r.card_count ?? 0),
+      activeCardCount: Number(r.active_card_count ?? 0),
       // An empty stored value keeps the on-the-fly rule fallback, so legacy
       // rows and existing snapshots behave exactly as before this column.
       docCategory: storedCategory || classifyDocumentCategory(relPath, docReason),
@@ -466,6 +494,54 @@ export class KnowledgeRepository {
       .run(curated ? 1 : 0, rawFileId)
   }
 
+  /**
+   * Manual doc-role correction (设为非关键 / 舍弃 / 恢复为关键文档). Every touched row is
+   * locked (doc_role_locked=1) so later scans and AI classification keep this decision.
+   * `reference` keeps linked cards untouched; `noise` optionally archives the file's
+   * active knowledge cards (FTS rows removed alongside, mirroring the reject flow).
+   */
+  updateDocRoles(input: {
+    rawFileIds: string[]
+    docRole: FileDocRole
+    archiveCards?: boolean
+  }): { updated: number; archivedCards: number } {
+    const reasons: Record<FileDocRole, string> = {
+      key: '人工恢复为关键文档（已锁定，扫描与 AI 不再重新分级）',
+      reference: '人工设为非关键（已锁定，扫描与 AI 不再重新分级）',
+      noise: '人工舍弃（已锁定，扫描与 AI 不再重新分级）'
+    }
+    const ts = nowIso()
+    return this.db.transaction(() => {
+      const upd = this.db
+        .prepare('UPDATE raw_files SET doc_role=?, doc_role_locked=1, doc_reason=? WHERE id=? AND is_removed=0')
+      let updated = 0
+      for (const id of input.rawFileIds) {
+        updated += Number(upd.run(input.docRole, reasons[input.docRole], id).changes)
+      }
+      let archivedCards = 0
+      if (input.docRole === 'noise' && input.archiveCards && input.rawFileIds.length) {
+        const ph = input.rawFileIds.map(() => '?').join(',')
+        const cards = this.db
+          .prepare(
+            `SELECT id FROM knowledge_cards WHERE status='active' AND (raw_file_id IN (${ph}) OR id IN
+             (SELECT s.card_id FROM knowledge_card_sources s WHERE s.raw_file_id IN (${ph})))`
+          )
+          .all(...input.rawFileIds, ...input.rawFileIds) as Array<{ id: string }>
+        const archive = this.db.prepare(
+          "UPDATE knowledge_cards SET status='archived', version_label='随文档舍弃下线', updated_at=? WHERE id=? AND status='active'"
+        )
+        const delFts = this.db.prepare('DELETE FROM knowledge_cards_fts WHERE card_id = ?')
+        for (const c of cards) {
+          if (archive.run(ts, c.id).changes > 0) {
+            delFts.run(c.id)
+            archivedCards++
+          }
+        }
+      }
+      return { updated, archivedCards }
+    })()
+  }
+
   upsertRawFile(input: {
     id?: string
     sourceId: string
@@ -485,12 +561,16 @@ export class KnowledgeRepository {
   }): string {
     const existing = this.db
       .prepare(
-        'SELECT id, curated, sha256, doc_category, doc_category_method, doc_category_confirmed FROM raw_files WHERE source_id = ? AND rel_path = ?'
+        'SELECT id, curated, sha256, doc_role, doc_role_locked, importance_score, doc_reason, doc_category, doc_category_method, doc_category_confirmed FROM raw_files WHERE source_id = ? AND rel_path = ?'
       )
       .get(input.sourceId, input.relPath) as {
       id: string
       curated: number
       sha256: string
+      doc_role: string
+      doc_role_locked: number
+      importance_score: number
+      doc_reason: string
       doc_category: string
       doc_category_method: string
       doc_category_confirmed: number
@@ -501,6 +581,12 @@ export class KnowledgeRepository {
     // Content changed means the business role may have changed too. Reset the
     // stored classification so scan-time AI (or rules) can re-classify it.
     const shaChanged = Boolean(existing && existing.sha256 !== input.sha256)
+    // A manual doc-role decision survives re-scans: keep role, score and reason
+    // while hash/mtime/chunks metadata still updates normally.
+    const roleLocked = Boolean(existing?.doc_role_locked)
+    const nextDocRole = roleLocked ? (existing!.doc_role as FileDocRole) : input.docRole ?? 'reference'
+    const nextScore = roleLocked ? Number(existing!.importance_score) : input.importanceScore ?? 50
+    const nextReason = roleLocked ? String(existing!.doc_reason ?? '') : input.docReason ?? ''
 
     if (existing) {
       this.db
@@ -521,9 +607,9 @@ export class KnowledgeRepository {
           input.parserVersion ?? 1,
           input.parseStatus,
           input.errorMsg ?? null,
-          input.docRole ?? 'reference',
-          input.importanceScore ?? 50,
-          input.docReason ?? '',
+          nextDocRole,
+          nextScore,
+          nextReason,
           input.curated !== undefined ? (input.curated ? 1 : 0) : existing.sha256 === input.sha256 ? existing.curated : 0,
           ts,
           shaChanged ? '' : existing.doc_category,

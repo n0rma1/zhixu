@@ -106,6 +106,8 @@ function describeChannelAction(channel: string): string | null {
       return '挂载新本地目录并完成编目'
     case IPC_CHANNELS.SOURCE_SYNC_NOW:
       return '刷新本地目录分级编目'
+    case IPC_CHANNELS.SOURCE_UPDATE_FILE_ROLE:
+      return '人工纠偏文档角色（设为非关键 / 舍弃 / 恢复关键文档）'
     case IPC_CHANNELS.SOURCE_CURATE_FILES:
       return '执行核心文档 AI 知识整理提炼'
     case IPC_CHANNELS.KB_CONFIRM_CARD:

@@ -133,14 +133,24 @@ export interface CatalogedFile {
   parseStatus: string
   isRemoved: boolean
   docRole: FileDocRole
+  /** True once the user manually demoted / dismissed / restored the row; scans and AI must keep this role. */
+  docRoleLocked?: boolean
   importanceScore: number
   docReason: string
   curated: boolean
   cardCount: number
+  /** Active-only subset of cardCount, shown before archiving cards on a manual dismissal. */
+  activeCardCount?: number
   docCategory?: string
   docCategoryMethod?: 'rule' | 'ai' | 'manual'
   sourceName?: string
   projectId?: string | null
+}
+
+/** Result of the manual doc-role correction IPC (demote / dismiss / restore). */
+export interface DocRoleUpdateResult {
+  updated: number
+  archivedCards: number
 }
 
 export interface DocCategoryProposal {

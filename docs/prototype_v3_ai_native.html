@@ -844,6 +844,9 @@
       cardSearch: '',
       selectedCardIds: [],
       keyDocCatFilter: '全部',
+      keyDocView: 'key', // key | demoted（人工纠偏：已降级与舍弃视图）
+      keyDocMenuId: null,
+      keyDocSelected: [],
       // AI 动态画布、单文档聚焦、前置操作轨迹 & 后台任务进度状态
       aiCanvas: null,
       focusDoc: null,
@@ -1009,6 +1012,24 @@
           reason: '计划 / 排期类表格文档，含迭代任务与里程碑', cardCount: 0,
           chunks: [
             { anchor: '迭代计划 Sheet', content: '行2：需求评审会 2026/9/9-2026/9/12 张工 P1 进行中；行3：上线发布 9/15 李产品 里程碑 已完成。' }
+          ]
+        },
+        {
+          id: 'kd7', sourceId: 'src-1', projectId: 'p1', productId: null, category: '需求规格', score: 71,
+          name: 'A项目_旧版审批口径说明_V1.docx', relPath: '01 需求调研/A项目_旧版口径说明_V1.docx',
+          reason: '人工设为非关键：口径已被 V2 蓝图取代，知识卡片保留', cardCount: 1,
+          docRole: 'reference', docRoleLocked: true,
+          chunks: [
+            { anchor: '§1 旧版口径（已被 V2 取代）', content: '旧版按单据类型固定审批人；V2 蓝图已改为金额分级审批，本文仅作历史口径留档。' }
+          ]
+        },
+        {
+          id: 'kd8', sourceId: 'src-1', projectId: 'p1', productId: null, category: '会议纪要', score: 40,
+          name: '客户临时沟通速记_1219.docx', relPath: '01 需求调研/客户临时沟通速记_1219.docx',
+          reason: '人工舍弃：临时沟通噪音，已同时下线 2 张活跃知识卡片', cardCount: 2, activeCardCount: 2,
+          docRole: 'noise', docRoleLocked: true,
+          chunks: [
+            { anchor: '§1 临时沟通要点', content: '客户口头提到希望报表支持导出 Excel，未形成正式需求结论，待下次评审确认。' }
           ]
         }
       ],
@@ -2643,43 +2664,138 @@
         if (productId && d.productId === productId) return true
         return false
       })
-      const list = scoped.filter(d => STATE.keyDocCatFilter === '全部' || d.category === STATE.keyDocCatFilter)
-      const cats = ['全部', ...Array.from(new Set(scoped.map(d => d.category)))]
+      // 人工纠偏视图拆分：锁定且非 key 的文档进入「已降级与舍弃」，其余留在关键文档
+      const isDemoted = d => Boolean(d.docRoleLocked) && d.docRole !== 'key'
+      const keyListAll = scoped.filter(d => !isDemoted(d))
+      const demotedListAll = scoped.filter(isDemoted)
+      const activeList = STATE.keyDocView === 'key' ? keyListAll : demotedListAll
+      const list = activeList.filter(d => STATE.keyDocCatFilter === '全部' || d.category === STATE.keyDocCatFilter)
+      const cats = ['全部', ...Array.from(new Set(activeList.map(d => d.category)))]
+      const sel = STATE.keyDocSelected.filter(id => activeList.some(d => d.id === id))
+      const selDocs = scoped.filter(d => sel.includes(d.id))
+      const rowBadges = kd => `
+        ${STATE.keyDocView === 'demoted' ? `<span class="badge ${kd.docRole === 'noise' ? 'amber' : 'neutral'}">${kd.docRole === 'noise' ? '已舍弃' : '非关键'}</span>` : ''}
+        <span class="badge brand">${kd.category}</span>
+        ${productId ? `<span class="badge ${kd.projectId ? 'good' : 'info'}">${kd.projectId ? '项目专属' : '产品标准层'}</span>` : ''}
+        ${projectId && kd.refs?.includes('project:'+projectId)?'<span class="badge info">仅引用</span>':''}
+        ${kd.docRoleLocked ? '<span class="badge info">人工锁定</span>' : ''}
+      `
+      const batchBar = sel.length ? `
+        <div class="row wrap" style="gap:6px;padding:8px 12px;border:1px dashed var(--line);border-radius:8px;background:rgba(59,130,246,0.06);">
+          <span class="ct-sub">已选 <b>${sel.length}</b> 份文档</span>
+          ${STATE.keyDocView === 'key'
+            ? `<button class="btn-ghost btn-xs" data-kdrefall="1">⊖ 设为非关键</button>
+               <button class="btn-ghost btn-xs" data-kddisall="1">🗑 舍弃</button>`
+            : `<button class="btn-primary btn-xs" data-kdrestoreall="1">↺ 恢复为关键文档</button>`}
+          <button class="btn-ghost btn-xs" data-kdclear="1">清空勾选</button>
+        </div>` : ''
       return `
         <div class="card">
           <div class="card-hd">
             <div>
               <h2>${customTitle || '已定位关键项目文档'}（${list.length} 份）</h2>
-              <div class="sub">不止知识卡片——核心文档自动定位归类，支持开源引擎原文预览、单文档聚焦提问或一键提取为六要素模板</div>
+              <div class="sub">${STATE.keyDocView === 'key'
+                ? '不止知识卡片——核心文档自动定位归类，支持人工纠偏（设为非关键 / 舍弃），纠偏后锁定不被自动分级覆盖'
+                : '人工降级与舍弃的文档在此找回，可单份或多份一键恢复为关键文档并保持锁定'}</div>
             </div>
             <div class="row wrap" style="gap:5px;">
-              ${cats.map(c => `<button class="rtag ${STATE.keyDocCatFilter === c ? 'active' : ''}" data-kdcat="${c}">${c}</button>`).join('')}
-              <button class="btn-ghost btn-xs" data-kd-reclassify="1" title="调用模型重新归类当前列表文档（含辅助参考时覆盖更多文档），手动改过的分类不会被覆盖">✦ AI 重新分类</button>
+              <span class="seg">
+                <button class="${STATE.keyDocView === 'key' ? 'active' : ''}" data-kdswitch="key">关键文档 (${keyListAll.length})</button>
+                <button class="${STATE.keyDocView === 'demoted' ? 'active' : ''}" data-kdswitch="demoted">已降级与舍弃 (${demotedListAll.length})</button>
+              </span>
+              ${STATE.keyDocView === 'key' ? '<button class="btn-ghost btn-xs" data-kd-reclassify="1" title="调用模型重新归类当前列表文档（含辅助参考时覆盖更多文档），手动改过的分类不会被覆盖">✦ AI 重新分类</button>' : ''}
             </div>
           </div>
+          <div class="row wrap" style="gap:5px;">
+            ${cats.map(c => `<button class="rtag ${STATE.keyDocCatFilter === c ? 'active' : ''}" data-kdcat="${c}">${c}</button>`).join('')}
+          </div>
+          ${batchBar}
           <div class="stack" style="gap:8px;">
             ${list.map(kd => `
               <div class="sub-panel" style="flex-direction:row;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
-                <div style="min-width:220px;flex:1;">
-                  <div class="row wrap">
-                    <span class="badge brand">${kd.category}</span>
-                    ${productId ? `<span class="badge ${kd.projectId ? 'good' : 'info'}">${kd.projectId ? '项目专属' : '产品标准层'}</span>` : ''}
-                    ${projectId && kd.refs?.includes('project:'+projectId)?'<span class="badge info">仅引用</span>':''}<b>${kd.name}</b><span class="ct-sub">价值分 ${kd.score}</span><span class="badge good">已归纳 ${kd.cardCount} 卡</span>
+                <div style="display:flex;align-items:flex-start;gap:8px;min-width:220px;flex:1;">
+                  <input type="checkbox" data-kdsel="${kd.id}" ${sel.includes(kd.id) ? 'checked' : ''} style="margin-top:3px;" title="勾选后可批量纠偏或恢复"/>
+                  <div style="flex:1;cursor:pointer;" data-kd-view="${kd.id}">
+                    <div class="row wrap">
+                      ${rowBadges(kd)}<b>${kd.name}</b>
+                      ${STATE.keyDocView === 'key' ? `<span class="ct-sub">价值分 ${kd.score}</span>` : ''}
+                      <span class="badge good">${STATE.keyDocView === 'key' ? `已归纳 ${kd.cardCount} 卡` : `关联 ${kd.cardCount} 卡`}</span>
+                    </div>
+                    <div class="mono ct-sub">${kd.relPath} · ${kd.reason}</div>
                   </div>
-                  <div class="mono ct-sub">${kd.relPath} · ${kd.reason}</div>
                 </div>
                 <div class="row wrap" style="gap:5px;">
+                  ${STATE.keyDocView === 'key' ? `
+                    <button class="btn-ghost btn-xs" data-kd-ask="${kd.id}">✦ AI 提问</button>
+                    <button class="btn-primary btn-xs" data-kd-tpl="${kd.id}">🧩 提取为模板</button>
+                    ${kd.category === '项目计划' && /\.(xlsx|csv|md|markdown)$/i.test(kd.name) ? `<button class="btn-ghost btn-xs" data-kd-plan="${kd.id}" title="调用模型解析表中的任务与排期，快速导入项目计划（甘特图）">🗓 提取计划</button>` : ''}
+                    <span style="position:relative;">
+                      <button class="btn-ghost btn-xs" data-kdmenu="${kd.id}" title="人工纠偏：设为非关键 / 舍弃">⋯</button>
+                      ${STATE.keyDocMenuId === kd.id ? `
+                        <span style="position:absolute;right:0;top:calc(100% + 4px);z-index:31;display:flex;flex-direction:column;gap:2px;min-width:132px;padding:4px;background:var(--surface-solid,#fff);border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 24px rgba(15,23,42,0.18);">
+                          <button class="btn-ghost btn-xs" data-kdref="${kd.id}" style="justify-content:flex-start;">⊖ 设为非关键</button>
+                          <button class="btn-ghost btn-xs" data-kddis="${kd.id}" style="justify-content:flex-start;">🗑 舍弃</button>
+                        </span>` : ''}
+                    </span>` : `
+                    <button class="btn-primary btn-xs" data-kdrestore="${kd.id}" title="恢复后回到关键文档列表，并保持人工锁定不被自动分级覆盖">↺ 恢复为关键文档</button>`}
                   <button class="btn-ghost btn-xs" data-kd-view="${kd.id}">📖 查看原文</button>
-                  <button class="btn-ghost btn-xs" data-kd-ask="${kd.id}">✦ AI 提问</button>
-                  <button class="btn-primary btn-xs" data-kd-tpl="${kd.id}">🧩 提取为模板</button>
-                  ${kd.category === '项目计划' && /\.(xlsx|csv|md|markdown)$/i.test(kd.name) ? `<button class="btn-ghost btn-xs" data-kd-plan="${kd.id}" title="调用模型解析表中的任务与排期，快速导入项目计划（甘特图）">🗓 提取计划</button>` : ''}
                 </div>
               </div>
             `).join('')}
-            ${list.length === 0 ? '<div class="ct-sub">当前筛选下暂无已定位关键文档。</div>' : ''}
+            ${list.length === 0 ? `<div class="ct-sub">${activeList.length
+              ? '当前筛选下暂无符合条件的关键文档。'
+              : STATE.keyDocView === 'key'
+                ? '当前筛选下暂无已定位关键文档。'
+                : '暂无人工降级或舍弃的文档。在关键文档列表中对单份或多份文档执行「设为非关键 / 舍弃」后，可在此找回并恢复。'}</div>` : ''}
           </div>
         </div>
       `
+    }
+
+    // 人工纠偏共享确认弹窗：舍弃仍有活跃知识卡片的文档时弹出（不使用浏览器原生 confirm）
+    function openDocRoleConfirmModal(docs) {
+      const activeCards = docs.reduce((sum, d) => sum + (d.activeCardCount ?? d.cardCount ?? 0), 0)
+      openModal('舍弃文档确认', `已选 ${docs.length} 份文档`, `
+        <div class="notice">将把所选 <b>${docs.length}</b> 份文档标记为「已舍弃」并<b>人工锁定</b>：后续增量扫描与 AI 重新分类都不会覆盖该决定。之后可在「已降级与舍弃」列表中一键恢复。</div>
+        <div class="row wrap" style="gap:4px;">
+          ${docs.slice(0, 6).map(d => `<span class="badge amber">${d.name}</span>`).join('')}
+          ${docs.length > 6 ? `<span class="ct-sub">等共 ${docs.length} 份</span>` : ''}
+        </div>
+        ${activeCards > 0 ? `
+          <label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer;">
+            <input type="checkbox" id="drcArchive" style="margin-top:3px;"/>
+            <span>同时下线这些文档生成的 <b>${activeCards}</b> 张活跃知识卡片
+              <span class="ct-sub" style="display:block;margin-top:2px;">勾选后卡片将归档并移出三层知识库与检索；不勾选则卡片保留，仅文档被舍弃。被下线的卡片可随时重新提炼恢复。</span>
+            </span>
+          </label>` : ''}`, `
+        <span class="ct-sub" style="margin-right:auto;">${activeCards > 0 ? '默认仅舍弃文档，知识卡片保持不动' : '知识卡片保持不动'}</span>
+        <button class="btn-ghost" id="drcCan">取消</button>
+        <button class="btn-primary" id="drcOk">🗑 确认舍弃${docs.length > 1 ? ` ${docs.length} 份` : ''}</button>`, true)
+      $('#drcCan').onclick = () => { closeModal(); render() }
+      $('#drcOk').onclick = () => {
+        const archive = $('#drcArchive')?.checked
+        applyDocRole(docs, 'noise', archive)
+        closeModal(); render()
+      }
+    }
+
+    function applyDocRole(docs, role, archiveCards) {
+      docs.forEach(d => { d.docRole = role; d.docRoleLocked = true })
+      STATE.keyDocSelected = []
+      STATE.keyDocMenuId = null
+      recordAction(`人工纠偏文档角色：${role === 'key' ? '恢复为关键文档' : role === 'reference' ? '设为非关键' : '舍弃'}（${docs.length} 份，已锁定）`)
+      const archived = archiveCards ? docs.reduce((sum, d) => sum + (d.activeCardCount ?? d.cardCount ?? 0), 0) : 0
+      if (role === 'key') showToast(`已恢复 ${docs.length} 份文档为关键文档（已锁定，扫描与 AI 不再重新分级）`)
+      else if (role === 'reference') showToast(`已将 ${docs.length} 份文档设为非关键（已锁定，可在「已降级与舍弃」中找回）`)
+      else showToast(`已舍弃 ${docs.length} 份文档${archived > 0 ? `，并下线 ${archived} 张关联活跃知识卡片` : ''}（已锁定，可在「已降级与舍弃」中找回）`)
+      render()
+    }
+
+    // 舍弃入口共用：存在活跃知识卡片时先弹确认弹窗，否则直接执行
+    function requestDocDismiss(docs) {
+      if (!docs.length) return
+      if (docs.some(d => (d.activeCardCount ?? d.cardCount ?? 0) > 0)) openDocRoleConfirmModal(docs)
+      else applyDocRole(docs, 'noise', false)
     }
 
     function openReclassifyModal() {
@@ -2712,7 +2828,50 @@
     }
 
     function bindKeyDocsEvents() {
+      $$('[data-kdswitch]').forEach(b => b.addEventListener('click', () => {
+        STATE.keyDocView = b.dataset.kdswitch
+        STATE.keyDocCatFilter = '全部'
+        STATE.keyDocSelected = []
+        STATE.keyDocMenuId = null
+        render()
+      }))
       $$('[data-kdcat]').forEach(b => b.addEventListener('click', () => { STATE.keyDocCatFilter = b.dataset.kdcat; render(); }))
+      // 人工纠偏：单份（⋯ 菜单）与批量（勾选后批量栏）共用同一 applyDocRole / 确认弹窗
+      $$('[data-kdsel]').forEach(b => b.addEventListener('click', (e) => {
+        e.stopPropagation()
+        const id = b.dataset.kdsel
+        STATE.keyDocSelected = STATE.keyDocSelected.includes(id)
+          ? STATE.keyDocSelected.filter(x => x !== id)
+          : [...STATE.keyDocSelected, id]
+        render()
+      }))
+      $$('[data-kdclear]').forEach(b => b.addEventListener('click', () => { STATE.keyDocSelected = []; render() }))
+      $$('[data-kdmenu]').forEach(b => b.addEventListener('click', (e) => {
+        e.stopPropagation()
+        STATE.keyDocMenuId = STATE.keyDocMenuId === b.dataset.kdmenu ? null : b.dataset.kdmenu
+        render()
+      }))
+      $$('[data-kdref]').forEach(b => b.addEventListener('click', () => {
+        const kd = STATE.keyDocs.find(x => x.id === b.dataset.kdref)
+        if (kd) applyDocRole([kd], 'reference', false)
+      }))
+      $$('[data-kddis]').forEach(b => b.addEventListener('click', () => {
+        const kd = STATE.keyDocs.find(x => x.id === b.dataset.kddis)
+        if (kd) requestDocDismiss([kd])
+      }))
+      $$('[data-kdrestore]').forEach(b => b.addEventListener('click', () => {
+        const kd = STATE.keyDocs.find(x => x.id === b.dataset.kdrestore)
+        if (kd) applyDocRole([kd], 'key', false)
+      }))
+      $$('[data-kdrefall]').forEach(b => b.addEventListener('click', () => {
+        applyDocRole(STATE.keyDocs.filter(d => STATE.keyDocSelected.includes(d.id)), 'reference', false)
+      }))
+      $$('[data-kddisall]').forEach(b => b.addEventListener('click', () => {
+        requestDocDismiss(STATE.keyDocs.filter(d => STATE.keyDocSelected.includes(d.id)))
+      }))
+      $$('[data-kdrestoreall]').forEach(b => b.addEventListener('click', () => {
+        applyDocRole(STATE.keyDocs.filter(d => STATE.keyDocSelected.includes(d.id)), 'key', false)
+      }))
       $$('[data-kd-reclassify]').forEach(b => b.addEventListener('click', () => {
         const proposals = [
           { id: 'kd5', from: '需求规格', to: '详细设计', reason: '设计系统规范按正文判定为详细设计基线' },
@@ -4965,9 +5124,11 @@
       const ext = (kd.name.split('.').pop() || 'docx').toLowerCase();
       const engineLabel = ext === 'pdf' ? 'PDF.js 矢量渲染引擎' : (ext === 'xlsx' || ext === 'csv') ? 'ExcelJS 多表工作簿视图' : ext === 'md' ? 'react-markdown · GFM' : ext === 'pptx' ? 'PPTX 16:9 演示视图' : 'docx-preview 原生 Word 排版';
       const draw = () => {
+        const demotedLocked = Boolean(kd.docRoleLocked) && kd.docRole !== 'key'
+        const noiseLocked = kd.docRole === 'noise' && Boolean(kd.docRoleLocked)
         openModal(kd.category, `开源组件标准预览 · ${kd.name}`, `
           <div class="between wrap" style="gap:8px;">
-            <div class="row wrap"><span class="badge brand">${engineLabel}</span><span class="mono ct-sub">${kd.relPath}</span></div>
+            <div class="row wrap"><span class="badge brand">${engineLabel}</span>${kd.docRoleLocked ? `<span class="badge ${noiseLocked ? 'amber' : 'info'}">${noiseLocked ? '已舍弃 · 人工锁定' : demotedLocked ? '非关键 · 人工锁定' : '人工锁定'}</span>` : ''}<span class="mono ct-sub">${kd.relPath}</span></div>
             <div class="seg">
               <button class="${mode === 'rich' ? 'active' : ''}" data-dvm="rich">👁 原文排版</button>
               <button class="${mode === 'chunks' ? 'active' : ''}" data-dvm="chunks">📑 切片与检索 (${kd.chunks.length})</button>
@@ -4999,14 +5160,21 @@
             </div>
           `}
         `, `
-          <button class="btn-ghost btn-sm" id="dvTpl">🧩 提取为六要素模板</button>
+          ${noiseLocked ? '<span class="badge amber" style="align-self:center;">已舍弃 · 不可提炼为模板</span>' : '<button class="btn-ghost btn-sm" id="dvTpl">🧩 提取为六要素模板</button>'}
           <div class="row">
+            ${demotedLocked
+              ? '<button class="btn-ghost" id="dvRestore">↺ 恢复为关键文档</button>'
+              : '<button class="btn-ghost" id="dvRef">⊖ 设为非关键</button><button class="btn-ghost" id="dvDis">🗑 舍弃</button>'}
             <button class="btn-ghost" id="mCan">关闭</button>
             <button class="btn-primary" id="dvAsk">✦ 针对本文档向 AI 提问</button>
           </div>
         `);
         $$('[data-dvm]').forEach(b => b.addEventListener('click', () => { mode = b.dataset.dvm; draw(); }));
         $('#mCan').addEventListener('click', closeModal);
+        // 阅读器快捷纠偏：与关键文档面板共用同一确认弹窗与锁定语义
+        $('#dvRestore')?.addEventListener('click', () => { closeModal(); applyDocRole([kd], 'key', false) });
+        $('#dvRef')?.addEventListener('click', () => { closeModal(); applyDocRole([kd], 'reference', false) });
+        $('#dvDis')?.addEventListener('click', () => { closeModal(); requestDocDismiss([kd]) });
         $('#dvAsk').addEventListener('click', () => {
           STATE.focusDoc = kd;
           closeModal();
@@ -5014,7 +5182,7 @@
           toggleSheet(true, true);
           showToast(`已聚焦关键文档《${kd.name}》，可直接提问`);
         });
-        $('#dvTpl').addEventListener('click', () => {
+        $('#dvTpl')?.addEventListener('click', () => {
           closeModal();
           openTemplateEditorModal(undefined, {
             name: `${kd.name.replace(/\.\w+$/, '').slice(0, 14)} · 提取模板`,

@@ -620,9 +620,12 @@ export async function syncDataSource(
   }
   // A cancelled model request may leave complete indexed chunks without a card.
   // Retry only unfinished extractions when a later scan explicitly requests them.
-  const extract = async (file: Pick<typeof existingFiles[number], 'id' | 'relPath' | 'sha256' | 'docRole'>,
+  const extract = async (file: Pick<typeof existingFiles[number], 'id' | 'relPath' | 'sha256' | 'docRole' | 'docRoleLocked'>,
     indexed?: ParsedChunk[]) => {
     if (extractMode === 'catalog_only' || (extractMode === 'key_only' && file.docRole !== 'key')) return
+    // A manually dismissed file must not be re-extracted by bulk modes either;
+    // the user restores it to key documents first.
+    if (file.docRole === 'noise' && file.docRoleLocked) return
     const chunks = indexed ?? repos.kb.getFileChunks(file.id)
     if (!chunks.length) return
     const result = await extractAndSaveCardsForFile(repos, gateway, source, file, chunks, Boolean(opts?.useLlm), false, signal)
@@ -730,8 +733,15 @@ export async function syncDataSource(
       const parsed = await parseLocalFile(entry.absPath, entry.relPath, { pptOcr: ppt && parserVersion === 4, signal })
       signal?.throwIfAborted()
       const classification = classifyFileImportance(entry.relPath, entry.ext, parsed.fullText)
-      if (classification.docRole === 'key') keyFilesCount++
-      else if (classification.docRole === 'noise') noiseFilesCount++
+      // A locked row keeps the manual role decision even when the content is
+      // re-parsed; upsertRawFile enforces the same guard as a backstop.
+      const locked = Boolean(prev?.docRoleLocked)
+      const docRole = locked && prev ? prev.docRole : classification.docRole
+      const importanceScore = locked && prev ? prev.importanceScore : classification.importanceScore
+      const docReason = locked && prev ? prev.docReason
+        : (ppt ? [classification.docReason, ...parsed.warnings].join(' · ') : classification.docReason)
+      if (docRole === 'key') keyFilesCount++
+      else if (docRole === 'noise') noiseFilesCount++
       else referenceFilesCount++
 
       const rawFileId = repos.kb.upsertRawFile({
@@ -745,17 +755,17 @@ export async function syncDataSource(
         sha256,
         parserVersion,
         parseStatus: 'parsed',
-        docRole: classification.docRole,
-        importanceScore: classification.importanceScore,
+        docRole,
+        importanceScore,
         curated: ppt && prev?.parserVersion !== parserVersion ? false : undefined,
-        docReason: ppt ? [classification.docReason, ...parsed.warnings].join(' · ') : classification.docReason
+        docReason
       })
 
       repos.kb.replaceFileChunks(rawFileId, parsed.chunks)
       parsedFiles++
-      if (classification.docRole === 'key' && opts?.useLlm && gateway) aiClassifyIds.push(rawFileId)
+      if (!locked && docRole === 'key' && opts?.useLlm && gateway) aiClassifyIds.push(rawFileId)
 
-      await extract({ id: rawFileId, relPath: entry.relPath, sha256, docRole: classification.docRole }, parsed.chunks)
+      await extract({ id: rawFileId, relPath: entry.relPath, sha256, docRole, docRoleLocked: locked }, parsed.chunks)
     } catch (err) {
       signal?.throwIfAborted()
       failedFiles++
@@ -886,6 +896,11 @@ export async function curateSelectedFiles(
     signal?.throwIfAborted()
     if (projectRef(source.id, f.absPath, f.relPath)) {
       skippedProjectFiles++
+      continue
+    }
+    if (f.docRole === 'noise' && f.docRoleLocked) {
+      // Manually dismissed files stay out of curation until the user restores them.
+      skippedLowSignal++
       continue
     }
     if (classifyFileCategory(f.ext) === 'pptx' && f.parseStatus !== 'parsed') {
